@@ -592,6 +592,21 @@ impl Workspace {
         Some(self.revision())
     }
 
+    /// Record that a pane's shell could not be started, or with `None` that
+    /// the pane has a running shell again, and return the resulting workspace
+    /// revision. A pane without a shell also counts as exited.
+    pub fn set_pane_startup_error(&mut self, pane_id: Uuid, error: Option<String>) -> Option<u64> {
+        let exit_status = error.as_ref().map(|_| -1);
+        let pane = self.panes.get_mut(&pane_id)?;
+        let changed = pane.startup_error != error || pane.exit_status != exit_status;
+        pane.startup_error = error;
+        pane.exit_status = exit_status;
+        if changed {
+            self.bump_revision();
+        }
+        Some(self.revision())
+    }
+
     /// Whether any client is attached.
     #[must_use]
     pub fn has_attached_clients(&self) -> bool {

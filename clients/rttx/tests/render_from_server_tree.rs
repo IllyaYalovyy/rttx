@@ -120,6 +120,7 @@ fn pane_snapshot(pane_id: Uuid, title: &str) -> v3::PaneSnapshot {
         scrollback_tail: bytes::Bytes::new(),
         total_scrollback_bytes: 0,
         scrollback_complete: true,
+        startup_error: None,
     }
 }
 

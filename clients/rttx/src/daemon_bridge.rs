@@ -67,6 +67,7 @@ pub enum ManagerOperation {
     ResizePane,
     RenameWorkspace,
     SetPaneNoPersist,
+    RetryPaneShell,
 }
 
 /// Event emitted back onto the GTK main loop from an endpoint actor.
@@ -179,6 +180,14 @@ enum EndpointCommand {
     TerminateWorkspace {
         workspace_id: String,
         runtime_id: String,
+    },
+    RetryPaneShell {
+        workspace_id: String,
+        runtime_id: String,
+        runtime_pane_id: String,
+        dark_background: bool,
+        cols: u16,
+        rows: u16,
     },
     SendInput {
         workspace_id: String,
@@ -393,6 +402,28 @@ impl EndpointConnectionManager {
             cols: initial_size.0,
             rows: initial_size.1,
             no_persist,
+        });
+    }
+
+    /// Ask the daemon to try again to start the shell of a pane that failed
+    /// to start one. The outcome arrives as a `PaneShellStatus` message.
+    #[allow(clippy::too_many_arguments)] // Protocol-level terminal size and theme
+    pub fn retry_pane_shell(
+        &self,
+        workspace_id: &str,
+        endpoint: &RuntimeEndpoint,
+        runtime_id: &str,
+        runtime_pane_id: &str,
+        dark_background: bool,
+        size: (u16, u16),
+    ) {
+        let _ = self.endpoint_handle(endpoint).try_send(EndpointCommand::RetryPaneShell {
+            workspace_id: workspace_id.to_string(),
+            runtime_id: runtime_id.to_string(),
+            runtime_pane_id: runtime_pane_id.to_string(),
+            dark_background,
+            cols: size.0,
+            rows: size.1,
         });
     }
 
@@ -1027,6 +1058,70 @@ impl EndpointActor {
                             ManagerOperation::CreatePane,
                             &error,
                         );
+                    }
+                }
+            }
+            EndpointCommand::RetryPaneShell {
+                workspace_id,
+                runtime_id,
+                runtime_pane_id,
+                dark_background,
+                cols,
+                rows,
+            } => {
+                let operation = ManagerOperation::RetryPaneShell;
+                if let Err(problem) = self.ensure_connected(&workspace_id).await {
+                    if !problem.is_transient() {
+                        self.emit_error(&workspace_id, operation, problem.clone(), problem.label());
+                    }
+                    return;
+                }
+                let Some(runtime_uuid) =
+                    parse_uuid(&workspace_id, operation, &runtime_id, &self.event_tx)
+                else {
+                    return;
+                };
+                let Some(pane_uuid) =
+                    parse_uuid(&workspace_id, operation, &runtime_pane_id, &self.event_tx)
+                else {
+                    return;
+                };
+                let msg = v3::client_envelope::Command::RetryPaneShell(v3::RetryPaneShell {
+                    runtime_id: rttx_proto::uuid_to_bytes(runtime_uuid),
+                    pane_id: rttx_proto::uuid_to_bytes(pane_uuid),
+                    cols: u32::from(cols),
+                    rows: u32::from(rows),
+                    dark_background: Some(dark_background),
+                });
+                match self.send_and_read(msg, false).await {
+                    Ok(response) => match response.payload {
+                        Some(v3::server_envelope::Payload::PaneShellStatus(_)) => {
+                            self.forward_push(response);
+                        }
+                        // A refusal concerns this pane only: show it there and
+                        // let the user try again.
+                        Some(v3::server_envelope::Payload::Error(e)) => {
+                            self.forward_push(rttx_proto::v3_envelope::build_push_envelope(
+                                v3::server_envelope::Payload::PaneShellStatus(
+                                    v3::PaneShellStatus {
+                                        runtime_id: rttx_proto::uuid_to_bytes(runtime_uuid),
+                                        pane_id: rttx_proto::uuid_to_bytes(pane_uuid),
+                                        startup_error: Some(e.message),
+                                        workspace_revision: 0,
+                                    },
+                                ),
+                            ));
+                        }
+                        _ => {
+                            self.handle_command_error(
+                                &workspace_id,
+                                operation,
+                                &DaemonError::UnexpectedMessage,
+                            );
+                        }
+                    },
+                    Err(error) => {
+                        self.handle_command_error(&workspace_id, operation, &error);
                     }
                 }
             }
@@ -2454,6 +2549,73 @@ mod tests {
             "heartbeat pong should stay internal to the actor"
         );
         assert_eq!(heartbeat.on_tick(), HeartbeatAction::SendPing { nonce: 1 });
+    }
+
+    /// A retry's answer, and a daemon refusal, both reach the UI as the
+    /// status of that one pane rather than as a workspace error.
+    #[tokio::test]
+    async fn retry_pane_shell_reports_the_outcome_for_the_pane() {
+        let ((reader, writer), mut server_stream) = split_duplex_connection();
+        let (mut actor, mut event_rx) = make_actor_with_events(reader, writer);
+        let runtime_id = Uuid::new_v4();
+        let pane_id = Uuid::new_v4();
+
+        let server = tokio::spawn(async move {
+            let mut read_buf = BytesMut::new();
+            let replies = [
+                v3::server_envelope::Payload::PaneShellStatus(v3::PaneShellStatus {
+                    runtime_id: rttx_proto::uuid_to_bytes(runtime_id),
+                    pane_id: rttx_proto::uuid_to_bytes(pane_id),
+                    startup_error: None,
+                    workspace_revision: 4,
+                }),
+                v3::server_envelope::Payload::Error(v3::ProtocolError {
+                    kind: v3::ErrorKind::OwnershipConflict as i32,
+                    message: "owned elsewhere".into(),
+                    ..Default::default()
+                }),
+            ];
+            for reply in replies {
+                let request = recv_client_envelope(&mut server_stream, &mut read_buf).await;
+                match request.command {
+                    Some(v3::client_envelope::Command::RetryPaneShell(retry)) => {
+                        assert_eq!(rttx_proto::bytes_to_uuid(&retry.pane_id).unwrap(), pane_id);
+                        assert_eq!((retry.cols, retry.rows), (100, 30));
+                        assert_eq!(retry.dark_background, Some(false));
+                    }
+                    other => panic!("expected RetryPaneShell, got {other:?}"),
+                }
+                send_server_envelope(
+                    &mut server_stream,
+                    &v3::ServerEnvelope { request_id: request.request_id, payload: Some(reply) },
+                )
+                .await;
+            }
+        });
+
+        for expected in [None, Some("owned elsewhere")] {
+            actor
+                .handle_command(EndpointCommand::RetryPaneShell {
+                    workspace_id: "ws-1".into(),
+                    runtime_id: runtime_id.to_string(),
+                    runtime_pane_id: pane_id.to_string(),
+                    dark_background: false,
+                    cols: 100,
+                    rows: 30,
+                })
+                .await;
+            let event = event_rx.try_recv().expect("an outcome event");
+            let EndpointEvent::WorkspaceMessage { message, .. } = event else {
+                panic!("expected a pane message, got {event:?}");
+            };
+            let Some(v3::server_envelope::Payload::PaneShellStatus(status)) = message.payload
+            else {
+                panic!("expected PaneShellStatus, got {message:?}");
+            };
+            assert_eq!(status.pane_id, rttx_proto::uuid_to_bytes(pane_id));
+            assert_eq!(status.startup_error.as_deref(), expected);
+        }
+        server.await.expect("fake server task should complete");
     }
 
     #[tokio::test]

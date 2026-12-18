@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- A pane whose shell cannot be started after a daemon restart now says so, with
+  the cause, above its saved scrollback. **Retry Shell** (click it, or press
+  Enter in the pane) tries again without disturbing other panes. Needs both
+  rttx and rttx-server to be updated.
+
 ### Fixed
 - A daemon restart no longer leaves a pane without a shell when its saved
   directory is missing, is no longer a directory, or cannot be entered. The

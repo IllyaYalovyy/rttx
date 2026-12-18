@@ -50,6 +50,7 @@ pub fn build_pane_snapshot(params: PaneSnapshotParams) -> v3::PaneSnapshot {
         scrollback_tail: params.scrollback_tail,
         total_scrollback_bytes: params.total_scrollback_bytes,
         scrollback_complete,
+        startup_error: None,
     }
 }
 

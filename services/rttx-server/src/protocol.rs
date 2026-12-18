@@ -76,6 +76,23 @@ pub fn v3_clipboard_write(
     )
 }
 
+/// The outcome of a shell retry, for the requester and the other attached
+/// clients. `startup_error` is `None` when the pane has a running shell.
+#[must_use]
+pub fn v3_pane_shell_status(
+    runtime_id: Uuid,
+    pane_id: Uuid,
+    startup_error: Option<String>,
+    workspace_revision: u64,
+) -> v3::PaneShellStatus {
+    v3::PaneShellStatus {
+        runtime_id: uuid_to_bytes(runtime_id),
+        pane_id: uuid_to_bytes(pane_id),
+        startup_error,
+        workspace_revision,
+    }
+}
+
 /// Build a v3 `PaneExited` push envelope.
 #[must_use]
 pub fn v3_pane_exited(
@@ -212,7 +229,7 @@ pub fn build_v3_workspace_snapshot(
             // the client rebuilds the pane from it, not from raw output.
             let scrollback_data = pane.screen.reattach_stream();
             let total_scrollback_bytes = scrollback_data.len() as u64;
-            rttx_proto::v3_snapshot::build_pane_snapshot(
+            let mut snapshot = rttx_proto::v3_snapshot::build_pane_snapshot(
                 rttx_proto::v3_snapshot::PaneSnapshotParams {
                     pane_id: pane.id,
                     pane_output_seq: pane.output_seq,
@@ -225,7 +242,9 @@ pub fn build_v3_workspace_snapshot(
                     scrollback_tail: bytes::Bytes::from(scrollback_data),
                     total_scrollback_bytes,
                 },
-            )
+            );
+            snapshot.startup_error.clone_from(&pane.startup_error);
+            snapshot
         })
         .collect();
     rttx_proto::v3_snapshot::build_workspace_snapshot_with_tree(

@@ -32,6 +32,7 @@ fn pane_snapshot(pane_id: &str, title: &str, cwd: &str) -> rttx_proto::v3::PaneS
         scrollback_tail: bytes::Bytes::new(),
         total_scrollback_bytes: 0,
         scrollback_complete: true,
+        startup_error: None,
     }
 }
 

@@ -3,6 +3,7 @@ pub mod handle;
 pub mod links;
 pub(crate) mod paste_guard;
 pub mod persistent_widget;
+pub(crate) mod shell_failure;
 pub mod widget;
 
 use gtk4::prelude::*;

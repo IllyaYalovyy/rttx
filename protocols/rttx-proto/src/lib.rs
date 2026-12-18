@@ -401,6 +401,7 @@ mod v3_tests {
                 scrollback_tail: bytes::Bytes::from_static(b"$ ls\nfile.txt\n"),
                 total_scrollback_bytes: 4096,
                 scrollback_complete: false,
+                startup_error: None,
             }],
             tree: None,
             default_active_pane_id: Vec::new(),
@@ -966,6 +967,7 @@ mod v3_envelope_tests {
             scrollback_tail: bytes::Bytes::from_static(b"scrollback"),
             total_scrollback_bytes: 1_000_000,
             scrollback_complete: false,
+            startup_error: None,
         };
         let mut buf = BytesMut::new();
         encode_frame(&msg, &mut buf).unwrap();

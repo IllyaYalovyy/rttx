@@ -289,6 +289,10 @@ entered starts in the home directory (or `/` if that is unavailable too) and say
 Clients attaching after restart receive a snapshot containing the restored screen plus live output
 from the new shell.
 
+If a pane's shell cannot be started — the shell is missing or not executable, say — the pane keeps
+its place and saved scrollback, shows the cause, and offers **Retry Shell**. Fix the problem, then
+click the button or press Enter in the pane (Tab moves to the button). Only that pane is affected.
+
 ### Wire protocol
 
 Protobuf over 4-byte little-endian length-prefixed frames. Same protocol for Unix socket and SSH

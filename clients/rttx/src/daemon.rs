@@ -748,6 +748,7 @@ pub fn extract_pane_id(env: &v3::ServerEnvelope) -> Option<Uuid> {
         Payload::PaneSplit(m) => &m.new_pane_id,
         Payload::FocusChanged(m) => &m.pane_id,
         Payload::ClipboardWrite(m) => &m.pane_id,
+        Payload::PaneShellStatus(m) => &m.pane_id,
         Payload::Pong(_)
         | Payload::WorkspaceList(_)
         | Payload::WorkspaceCreated(_)
