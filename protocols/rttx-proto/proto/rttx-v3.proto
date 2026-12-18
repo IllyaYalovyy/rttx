@@ -348,6 +348,9 @@ message PaneSnapshot {
   bytes scrollback_tail = 9;
   uint64 total_scrollback_bytes = 10;
   bool scrollback_complete = 11;
+  // Why the pane has no shell: set while the daemon could not start one,
+  // absent once a shell is running or after one that ran has exited.
+  optional string startup_error = 12;
 }
 
 // ─── Pane lifecycle — commands ───────────────────────────────────────
@@ -383,6 +386,19 @@ message SetPaneNoPersist {
   bytes runtime_id = 1;
   bytes pane_id = 2;
   bool no_persist = 3;
+}
+
+// Try again to start the shell of a pane that failed to start one (see
+// PaneSnapshot.startup_error). Answered with PaneShellStatus. The pane keeps
+// its identity, place in the tree and scrollback. A request for a pane whose
+// shell is already running starts nothing and reports success.
+message RetryPaneShell {
+  bytes runtime_id = 1;
+  bytes pane_id = 2;
+  // Terminal size for the new shell; zero keeps the pane's recorded size.
+  uint32 cols = 3;
+  uint32 rows = 4;
+  optional bool dark_background = 5;
 }
 
 // ─── Tree mutations (RFC-031 §5) ─────────────────────────────────────
@@ -461,6 +477,16 @@ message PaneExited {
   bytes runtime_id = 1;
   bytes pane_id = 2;
   int32 status = 3;
+  uint64 workspace_revision = 4;
+}
+
+// Outcome of RetryPaneShell: the response to the requester and a push to the
+// workspace's other attached clients.
+message PaneShellStatus {
+  bytes runtime_id = 1;
+  bytes pane_id = 2;
+  // Why the shell did not start; absent when the pane has a running shell.
+  optional string startup_error = 3;
   uint64 workspace_revision = 4;
 }
 
@@ -640,6 +666,9 @@ message ClientEnvelope {
     SetFocus set_focus = 37;
     ReportClientSize report_client_size = 38;
 
+    // Shell startup recovery
+    RetryPaneShell retry_pane_shell = 39;
+
     // Recovery (OPT_RESYNC)
     ResyncWorkspace resync_workspace = 50;
 
@@ -689,6 +718,9 @@ message ServerEnvelope {
 
     // Clipboard events (OPT_CLIPBOARD_OSC52)
     ClipboardWrite clipboard_write = 40;
+
+    // Shell startup recovery
+    PaneShellStatus pane_shell_status = 41;
 
     // Recovery events (OPT_RESYNC)
     StreamOverflow stream_overflow = 50;

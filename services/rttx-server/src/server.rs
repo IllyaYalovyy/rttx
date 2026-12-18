@@ -24,6 +24,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use uuid::Uuid;
 
+mod shell_start;
+
 /// Per-client protocol state negotiated during handshake.
 #[derive(Debug, Clone)]
 pub enum ClientProtocol {
@@ -365,16 +367,7 @@ impl Server {
         }
 
         // Phase 3: feed replay data into pane screens using per-workspace locks.
-        #[allow(clippy::type_complexity)]
-        let panes_to_reconstruct: Vec<(
-            Uuid,
-            Uuid,
-            String,
-            Option<String>,
-            u16,
-            u16,
-            bool,
-        )>;
+        let panes_to_reconstruct: Vec<(Uuid, Uuid)>;
         {
             let s = crate::instrument::lock_server(server, &metrics).await;
             for (runtime_id, pane_id, _, data) in replay_results {
@@ -402,18 +395,7 @@ impl Server {
             let mut targets = Vec::new();
             for rt_lock in s.workspaces.values() {
                 let rt = crate::instrument::lock_workspace(rt_lock, &metrics).await;
-                let name = rt.name.clone();
-                for pane in rt.panes.values() {
-                    targets.push((
-                        rt.id,
-                        pane.id,
-                        name.clone(),
-                        pane.cwd.clone(),
-                        pane.cols,
-                        pane.rows,
-                        pane.no_persist,
-                    ));
-                }
+                targets.extend(rt.panes.keys().map(|&pane_id| (rt.id, pane_id)));
             }
             panes_to_reconstruct = targets;
         }
@@ -424,82 +406,8 @@ impl Server {
 
         tracing::info!("Reconstructing {} panes", panes_to_reconstruct.len());
 
-        for (runtime_id, pane_id, workspace_name, cwd, cols, rows, no_persist) in
-            panes_to_reconstruct
-        {
-            let workspace_label = format!("\"{}\" ({})", workspace_name, short_id(runtime_id));
-            let pane_short = short_id(pane_id);
-            let fallback = cwd.as_deref().and_then(|saved| {
-                crate::restore_cwd::fallback_for(saved, crate::pty::home_dir().as_deref())
-            });
-            let cwd = fallback.as_ref().map(|f| f.cwd.clone()).or(cwd);
-            let pty_result = {
-                let s = crate::instrument::lock_server(server, &metrics).await;
-                let (command, env) =
-                    pane_spawn_parts(&s.os.state_dir(), runtime_id, pane_id, no_persist, true);
-                let config = PaneSpawnConfig { command, cwd, env, cols, rows };
-                s.engine.spawn_pane(pane_id, &config)
-            };
-
-            match pty_result {
-                Ok(pty) => {
-                    let child_pid = pty.pid();
-                    let (reader, writer, child) = pty.into_parts();
-                    let (kill_tx, kill_rx) = oneshot::channel();
-                    {
-                        let mut s = crate::instrument::lock_server(server, &metrics).await;
-                        s.pty_writers.insert(pane_id, Arc::new(tokio::sync::Mutex::new(writer)));
-                        s.pty_kill_senders.insert(pane_id, kill_tx);
-                        if let Some(rt_lock) = s.workspaces.get(&runtime_id) {
-                            let mut rt = crate::instrument::lock_workspace(rt_lock, &metrics).await;
-                            let _ = rt.set_pane_exit_status(pane_id, None);
-                            if let Some(pane) = rt.panes.get_mut(&pane_id) {
-                                pane.child_pid = child_pid;
-                            }
-                            // Before the read loop starts, so the notice
-                            // precedes anything the new shell prints.
-                            if let Some(fallback) = &fallback {
-                                tracing::warn!(
-                                    "Saved directory of pane {pane_short} in workspace {workspace_label} is unavailable; shell started in {}",
-                                    fallback.cwd,
-                                );
-                                if let Some(pane) = rt.panes.get_mut(&pane_id) {
-                                    pane.apply_cwd_fallback(fallback);
-                                    let _ = rt.set_pane_cwd(pane_id, &fallback.cwd);
-                                    let _ = rt.refresh_auto_name();
-                                }
-                            }
-                        }
-                    }
-                    spawn_pty_read_loop(
-                        Arc::clone(server),
-                        runtime_id,
-                        pane_id,
-                        &workspace_name,
-                        reader,
-                        child,
-                        kill_rx,
-                        Arc::clone(&metrics),
-                        {
-                            let s = crate::instrument::lock_server(server, &metrics).await;
-                            Arc::clone(&s.ring)
-                        },
-                    );
-                    tracing::info!(
-                        "Reconstructed pane {pane_short} in workspace {workspace_label}"
-                    );
-                }
-                Err(e) => {
-                    tracing::error!(
-                        "Failed to reconstruct pane {pane_short} in workspace {workspace_label}: {e}"
-                    );
-                    let s = crate::instrument::lock_server(server, &metrics).await;
-                    if let Some(rt_lock) = s.workspaces.get(&runtime_id) {
-                        let mut rt = crate::instrument::lock_workspace(rt_lock, &metrics).await;
-                        let _ = rt.set_pane_exit_status(pane_id, Some(-1));
-                    }
-                }
-            }
+        for (runtime_id, pane_id) in panes_to_reconstruct {
+            Self::start_restored_shell(server, runtime_id, pane_id, &metrics).await;
         }
     }
 
@@ -820,6 +728,9 @@ impl Server {
 
             v3::client_envelope::Command::SetPaneNoPersist(req) => {
                 Self::handle_v3_set_pane_no_persist(server, client_id, req, metrics).await
+            }
+            v3::client_envelope::Command::RetryPaneShell(req) => {
+                Self::handle_v3_retry_pane_shell(server, client_id, request_id, req, metrics).await
             }
             v3::client_envelope::Command::SplitPane(req) => {
                 Self::handle_v3_split_pane(server, client_id, request_id, req, metrics).await
@@ -2983,6 +2894,7 @@ const fn v3_msg_type(envelope: &v3::ClientEnvelope) -> &'static str {
         Some(v3::client_envelope::Command::SetPaneTitle(_)) => "SetPaneTitle",
         Some(v3::client_envelope::Command::SetPaneNoPersist(_)) => "SetPaneNoPersist",
         Some(v3::client_envelope::Command::SplitPane(_)) => "SplitPane",
+        Some(v3::client_envelope::Command::RetryPaneShell(_)) => "RetryPaneShell",
         Some(v3::client_envelope::Command::ResizeSplit(_)) => "ResizeSplit",
         Some(v3::client_envelope::Command::SetFocus(_)) => "SetFocus",
         Some(v3::client_envelope::Command::ReportClientSize(_)) => "ReportClientSize",

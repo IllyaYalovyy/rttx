@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod restart;
+
 use bytes::BytesMut;
 use rttx_proto::{decode_frame, encode_frame, v3, v3_handshake};
 use std::path::{Path, PathBuf};

@@ -27,6 +27,8 @@ pub struct WorkspacePaneRestore {
     pub cols: u16,
     pub rows: u16,
     pub terminal_modes: Option<v3::TerminalModeState>,
+    /// Why the daemon could not start the pane's shell, while it has not.
+    pub startup_error: Option<String>,
 }
 
 /// Pure result of reconciling a workspace against a runtime snapshot.
@@ -507,6 +509,7 @@ impl WindowState {
                     cols: pane_snapshot.cols as u16,
                     rows: pane_snapshot.rows as u16,
                     terminal_modes: pane_snapshot.terminal_modes,
+                    startup_error: pane_snapshot.startup_error.clone(),
                 })
             })
             .collect::<Vec<_>>();
@@ -601,6 +604,7 @@ impl WindowState {
                     cols: pane_snapshot.cols as u16,
                     rows: pane_snapshot.rows as u16,
                     terminal_modes: pane_snapshot.terminal_modes,
+                    startup_error: pane_snapshot.startup_error.clone(),
                 })
             })
             .collect()
@@ -711,6 +715,7 @@ mod tests {
             scrollback_tail: bytes::Bytes::copy_from_slice(scrollback),
             total_scrollback_bytes: scrollback.len() as u64,
             scrollback_complete: true,
+            startup_error: None,
         }
     }
 

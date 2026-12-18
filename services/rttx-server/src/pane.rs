@@ -61,6 +61,9 @@ pub struct Pane {
     pub rows: u16,
     /// Exit status if the pane process has exited.
     pub exit_status: Option<i32>,
+    /// Why the pane has no shell, while the daemon could not start one.
+    /// Not persisted: every daemon start tries each pane again.
+    pub startup_error: Option<String>,
     /// Whether this pane was resurrected from persisted state.
     pub reconstructed: bool,
     /// Path to the scrollback log file.
@@ -91,6 +94,7 @@ impl Pane {
             cols,
             rows,
             exit_status: None,
+            startup_error: None,
             reconstructed: false,
             scrollback_log_path: None,
             pending_flush: Vec::new(),
@@ -345,6 +349,11 @@ impl Pane {
         let (cursor_row, cursor_col) = self.screen.cursor_position();
         let mut screen_bytes = self.screen.primary_buffer_stream();
         crate::screen::drop_oldest_lines_over(&mut screen_bytes, MAX_SNAPSHOT_BYTES);
+        // A restore discards an unterminated last line as a stale prompt. With
+        // no shell there is no prompt: that line is history to keep.
+        if self.startup_error.is_some() && screen_bytes.last().is_some_and(|&byte| byte != b'\n') {
+            screen_bytes.extend_from_slice(b"\r\n");
+        }
         ScreenSnapshotV1 {
             schema_version: SCREEN_SNAPSHOT_SCHEMA_VERSION,
             pane_id: self.id,

@@ -3023,6 +3023,7 @@ fn managed_workspace_recovery_does_not_steal_visible_session_from_selected_row()
                 scrollback_tail: bytes::Bytes::from_static(b"restored output"),
                 total_scrollback_bytes: 15,
                 scrollback_complete: true,
+                startup_error: None,
             }],
 
             name: String::new(),
@@ -3592,6 +3593,7 @@ fn retry_workspace_connection_sets_connecting_and_rebuilds_on_open() {
                 scrollback_tail: bytes::Bytes::from_static(b"reconnected"),
                 total_scrollback_bytes: 11,
                 scrollback_complete: true,
+                startup_error: None,
             }],
 
             name: String::new(),
@@ -6431,6 +6433,7 @@ fn restore_managed_snapshot_feeds_scrollback_and_cwd_to_pane() {
         cols: 120,
         rows: 40,
         terminal_modes: None,
+        startup_error: None,
     };
     window.restore_managed_snapshot(&restore);
 
@@ -6503,6 +6506,7 @@ fn restore_managed_snapshot_sets_vte_size_before_feed() {
         cols: current_cols.saturating_add(40),
         rows: current_rows.saturating_add(10),
         terminal_modes: None,
+        startup_error: None,
     };
     window.restore_managed_snapshot(&restore);
 
@@ -6568,6 +6572,7 @@ fn restore_managed_snapshot_applies_focus_and_cursor_modes() {
             mouse_mode: rttx_proto::v3::MouseMode::None as i32,
             sgr_mouse: false,
         }),
+        startup_error: None,
     };
     window.restore_managed_snapshot(&restore);
 
@@ -6619,6 +6624,7 @@ fn restore_managed_snapshot_skips_missing_pane() {
         cols: 80,
         rows: 24,
         terminal_modes: None,
+        startup_error: None,
     };
     window.restore_managed_snapshot(&restore);
 
@@ -6665,6 +6671,7 @@ fn restore_managed_snapshot_sets_daemon_title_when_no_custom_title() {
         cols: 80,
         rows: 24,
         terminal_modes: None,
+        startup_error: None,
     };
     window.restore_managed_snapshot(&restore);
 
@@ -6865,6 +6872,7 @@ fn apply_transition_snapshot_restore_feeds_pane_data() {
             cols: 80,
             rows: 24,
             terminal_modes: None,
+            startup_error: None,
         }],
         connected_layout_terminals: vec![layout_uuid.to_string()],
         ..Default::default()
@@ -7739,6 +7747,7 @@ fn workspace_resynced_event_restores_pane_content() {
                 scrollback_tail: bytes::Bytes::from_static(b"initial"),
                 total_scrollback_bytes: 7,
                 scrollback_complete: true,
+                startup_error: None,
             }],
 
             name: String::new(),
@@ -7775,6 +7784,7 @@ fn workspace_resynced_event_restores_pane_content() {
                 scrollback_tail: bytes::Bytes::from_static(b"resynced output"),
                 total_scrollback_bytes: 15,
                 scrollback_complete: true,
+                startup_error: None,
             }],
 
             name: String::new(),

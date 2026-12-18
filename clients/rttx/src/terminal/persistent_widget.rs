@@ -15,6 +15,7 @@ use crate::runtime::{ConnectionPresentation, ConnectionStatus};
 use crate::terminal::TerminalInputBackend;
 use crate::terminal::TerminalKeyAction;
 use crate::terminal::links;
+use crate::terminal::shell_failure::{NoShellKey, ShellFailure, key_without_shell};
 use crate::terminal::terminal_key_action;
 
 mod imp {
@@ -47,6 +48,14 @@ mod imp {
         pub input_connected: Cell<bool>,
         pub resize_connected: Cell<bool>,
         pub disconnect_message_fed: Cell<bool>,
+        /// The shell startup failure this pane shows, if it has one.
+        pub(crate) shell_failure: RefCell<ShellFailure>,
+        /// Header status text and tooltip describing the daemon connection,
+        /// shown whenever the pane has nothing more specific to say.
+        pub connection_header: RefCell<(String, String)>,
+        pub shell_failure_bar: gtk4::Box,
+        pub shell_failure_label: gtk4::Label,
+        pub retry_shell_button: gtk4::Button,
         /// A scrollback replay is in flight and VTE has not yet reached the
         /// barrier query fed after it; every `commit` until then is a reply
         /// to stale content, not user input.
@@ -97,6 +106,11 @@ mod imp {
                 input_connected: Cell::default(),
                 resize_connected: Cell::default(),
                 disconnect_message_fed: Cell::default(),
+                shell_failure: RefCell::default(),
+                connection_header: RefCell::default(),
+                shell_failure_bar: gtk4::Box::default(),
+                shell_failure_label: gtk4::Label::default(),
+                retry_shell_button: gtk4::Button::default(),
                 replaying: Cell::default(),
                 replay_timeout: RefCell::default(),
                 input_key_controller: RefCell::default(),
@@ -161,9 +175,9 @@ mod imp {
 
             self.status_label.set_xalign(1.0);
             self.status_label.add_css_class("dim-label");
-            self.status_label.set_label("⏻");
-            self.status_label
-                .set_tooltip_text(Some("Persistent workspace — daemon-backed runtime"));
+            self.connection_header
+                .replace(("⏻".into(), "Persistent workspace — daemon-backed runtime".into()));
+            obj.render_header_status();
 
             self.split_h_button.set_icon_name("object-flip-horizontal-symbolic");
             self.split_h_button.add_css_class("flat");
@@ -410,8 +424,28 @@ mod imp {
             self.overlay.add_overlay(&self.disconnect_banner);
             self.overlay.add_overlay(&self.crash_banner);
 
+            // Shell startup failure — a bar above the terminal rather than an
+            // overlay, so the saved scrollback stays readable beneath it.
+            // Stacked, so a narrow pane still shows the button and the cause
+            // gets the pane's whole width.
+            self.shell_failure_bar.set_orientation(gtk4::Orientation::Vertical);
+            self.shell_failure_bar.set_spacing(6);
+            self.shell_failure_bar.add_css_class("shell-failure-bar");
+            self.shell_failure_bar.set_visible(false);
+            self.shell_failure_label.set_xalign(0.0);
+            self.shell_failure_label.set_wrap(true);
+            self.shell_failure_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            // A long cause must wrap, not widen the pane and shift the layout.
+            self.shell_failure_label.set_width_chars(10);
+            self.shell_failure_label.set_max_width_chars(10);
+            self.retry_shell_button.set_halign(gtk4::Align::Start);
+            self.retry_shell_button.set_tooltip_text(Some("Try to start the shell again (Enter)"));
+            self.shell_failure_bar.append(&self.shell_failure_label);
+            self.shell_failure_bar.append(&self.retry_shell_button);
+
             obj.append(&self.header);
             obj.append(&self.search_bar);
+            obj.append(&self.shell_failure_bar);
             obj.append(&self.overlay);
 
             // Focus VTE on header click.
@@ -916,9 +950,8 @@ impl PersistentPaneView {
     pub fn set_connected(&self, connected: bool) {
         self.imp().connected.set(connected);
         let label = if connected { "Connected" } else { "Disconnected" };
-        self.imp().status_label.set_label(label);
         let tooltip = if connected { "Connected to daemon" } else { "Disconnected from daemon" };
-        self.imp().status_label.set_tooltip_text(Some(tooltip));
+        self.set_connection_header(label, tooltip);
     }
 
     /// Render a richer connection state in the pane header.
@@ -926,9 +959,7 @@ impl PersistentPaneView {
         self.imp()
             .connected
             .set(matches!(status, ConnectionStatus::Connected | ConnectionStatus::Recovered));
-        let label = status.short_label();
-        self.imp().status_label.set_label(&label);
-        self.imp().status_label.set_tooltip_text(Some(&status.label()));
+        self.set_connection_header(&status.short_label(), &status.label());
     }
 
     /// Update the pane header status label and input availability.
@@ -940,9 +971,12 @@ impl PersistentPaneView {
         self.imp().exited.set(false);
         let connected = matches!(status, ConnectionStatus::Connected | ConnectionStatus::Recovered);
         self.imp().connected.set(connected);
-        self.imp().status_label.set_label(&presentation.header_label);
-        self.imp().status_label.set_tooltip_text(Some(&status.label()));
         self.imp().accepts_input.set(presentation.input_enabled);
+        if !presentation.input_enabled {
+            self.imp().shell_failure.borrow_mut().abandon_retry();
+        }
+        self.set_connection_header(&presentation.header_label, &status.label());
+        self.render_shell_failure();
         if connected {
             self.remove_css_class("terminal-pane-frozen");
             self.imp().disconnect_banner.set_visible(false);
@@ -977,8 +1011,103 @@ impl PersistentPaneView {
         true
     }
 
+    fn set_connection_header(&self, label: &str, tooltip: &str) {
+        self.imp().connection_header.replace((label.into(), tooltip.into()));
+        self.render_header_status();
+    }
+
+    fn render_header_status(&self) {
+        let imp = self.imp();
+        let failure = imp.shell_failure.borrow();
+        let (label, tooltip) = match failure.header(imp.connected.get()) {
+            Some((label, cause)) => (label.into(), cause.into()),
+            None => imp.connection_header.borrow().clone(),
+        };
+        imp.status_label.set_label(&label);
+        imp.status_label.set_tooltip_text(Some(&tooltip));
+    }
+
+    fn render_shell_failure(&self) {
+        let imp = self.imp();
+        let failure = imp.shell_failure.borrow();
+        imp.shell_failure_bar.set_visible(failure.is_failed());
+        imp.shell_failure_label.set_label(&failure.message());
+        imp.retry_shell_button.set_label(failure.button_label());
+        imp.retry_shell_button.set_sensitive(failure.button_sensitive(imp.accepts_input.get()));
+    }
+
+    fn render_shell_failure_and_header(&self) {
+        self.render_shell_failure();
+        self.render_header_status();
+    }
+
+    /// Adopt the daemon's account of this pane's shell: why it could not be
+    /// started, or `None` when there is no startup failure.
+    pub fn set_shell_startup_failure(&self, cause: Option<&str>) {
+        if let Some(cause) = cause {
+            self.imp().shell_failure.borrow_mut().record_start_failure(cause);
+        } else if !self.imp().shell_failure.borrow_mut().clear() {
+            return;
+        }
+        self.render_shell_failure_and_header();
+    }
+
+    /// Show why a retry failed and offer another. Ignored once the pane no
+    /// longer has a startup failure.
+    pub fn report_shell_retry_failure(&self, cause: &str) {
+        let recorded = self.imp().shell_failure.borrow_mut().record_retry_failure(cause);
+        if recorded {
+            self.render_shell_failure_and_header();
+        }
+    }
+
+    /// Mark a retry as under way. Returns `false`, changing nothing, when
+    /// there is nothing to retry, this client does not drive the pane, or a
+    /// retry is already waiting for its answer.
+    #[must_use]
+    pub fn begin_shell_retry(&self) -> bool {
+        let imp = self.imp();
+        let begun = imp.shell_failure.borrow_mut().begin_retry(imp.accepts_input.get());
+        if begun {
+            // Before the button turns insensitive and drops the keyboard focus.
+            let _ = imp.vte.grab_focus();
+            self.render_shell_failure();
+        }
+        begun
+    }
+
+    /// Whether the daemon could not start this pane's shell.
+    #[must_use]
+    pub fn has_shell_startup_failure(&self) -> bool {
+        self.imp().shell_failure.borrow().is_failed()
+    }
+
+    /// The pane's Retry Shell button, visible while it has a startup failure.
+    #[must_use]
+    pub fn retry_shell_button(&self) -> &gtk4::Button {
+        &self.imp().retry_shell_button
+    }
+
+    /// Whether typed and pasted input has a shell to go to.
+    fn takes_input(&self) -> bool {
+        self.imp().shell_failure.borrow().takes_input(self.imp().accepts_input.get())
+    }
+
+    fn handle_key_without_shell(&self, key: gtk4::gdk::Key, modifiers: gtk4::gdk::ModifierType) {
+        let button = &self.imp().retry_shell_button;
+        match key_without_shell(key, modifiers) {
+            NoShellKey::Retry => button.emit_clicked(),
+            NoShellKey::FocusRetryButton => {
+                let _ = button.grab_focus();
+            }
+            NoShellKey::Ignore => {}
+        }
+    }
+
     /// Mark the remote process as exited and make the pane visibly non-interactive.
     pub fn mark_exited(&self, status: i32) {
+        // A shell that ran and exited is no longer one that failed to start.
+        self.set_shell_startup_failure(None);
         self.imp().connected.set(false);
         self.imp().accepts_input.set(false);
         let label = if status == 0 { "Exited".into() } else { format!("Exited {status}") };
@@ -1020,10 +1149,7 @@ impl PersistentPaneView {
         }
         self.imp().crash_banner.set_visible(false);
         self.remove_css_class("terminal-pane-frozen");
-        self.imp().status_label.set_label("⏻");
-        self.imp()
-            .status_label
-            .set_tooltip_text(Some("Persistent workspace — daemon-backed runtime"));
+        self.set_connection_header("⏻", "Persistent workspace — daemon-backed runtime");
     }
 
     /// Whether this pane is in a crashed state.
@@ -1057,7 +1183,7 @@ impl PersistentPaneView {
     /// is the daemon `Input` message, so VTE's local `paste_clipboard()`
     /// handler does not reach the remote PTY.
     pub fn request_clipboard_paste<F: Fn(Vec<u8>) + 'static>(&self, f: F) {
-        if !self.imp().accepts_input.get() {
+        if !self.takes_input() {
             return;
         }
 
@@ -1066,7 +1192,7 @@ impl PersistentPaneView {
             let Some(pane) = pane_weak.upgrade() else {
                 return;
             };
-            if !pane.imp().accepts_input.get() {
+            if !pane.takes_input() {
                 return;
             }
 
@@ -1209,7 +1335,7 @@ impl PersistentPaneView {
                 }
                 return;
             }
-            if !pane.imp().accepts_input.get() {
+            if !pane.takes_input() {
                 return;
             }
             match strip_cpr_responses(bytes) {
@@ -1225,7 +1351,7 @@ impl PersistentPaneView {
         let im_pane_weak = self.downgrade();
         im_context.connect_commit(move |_, text| {
             if let Some(pane) = im_pane_weak.upgrade()
-                && pane.imp().accepts_input.get()
+                && pane.takes_input()
             {
                 pane.scroll_to_bottom_if_enabled();
                 im_forward(text.as_bytes());
@@ -1264,7 +1390,9 @@ impl PersistentPaneView {
                     glib::Propagation::Stop
                 }
                 TerminalKeyAction::ForwardToPty(bytes) => {
-                    if pane.imp().accepts_input.get() {
+                    if pane.has_shell_startup_failure() {
+                        pane.handle_key_without_shell(key, state);
+                    } else if pane.imp().accepts_input.get() {
                         pane.scroll_to_bottom_if_enabled();
                         forward_input(&bytes);
                     }
@@ -1336,7 +1464,12 @@ impl PersistentPaneView {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn input_enabled_for_test(&self) -> bool {
-        self.imp().accepts_input.get()
+        self.takes_input()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shell_failure_bar_visible_for_test(&self) -> bool {
+        self.imp().shell_failure_bar.get_visible()
     }
 
     #[doc(hidden)]
@@ -1789,12 +1922,16 @@ mod tests {
         let connected = present_connection_status(&ConnectionStatus::Connected);
         pane.set_connection_presentation(&ConnectionStatus::Connected, &connected);
         assert!(pane.input_enabled_for_test());
+        // A shell that starts and then exits is not a startup failure.
+        pane.set_shell_startup_failure(Some("not found"));
 
         pane.mark_exited(0);
 
         assert!(pane.exited_for_test());
         assert!(!pane.input_enabled_for_test());
         assert_eq!(pane.status_label_text_for_test(), "Exited");
+        assert!(!pane.has_shell_startup_failure());
+        assert!(!pane.shell_failure_bar_visible_for_test());
 
         let connected = present_connection_status(&ConnectionStatus::Connected);
         pane.set_connection_presentation(&ConnectionStatus::Connected, &connected);
@@ -2072,6 +2209,30 @@ mod tests {
             glib::Propagation::Stop
         );
         assert_eq!(forwarded.borrow().as_slice(), &[b"managed pasted text".to_vec(), vec![0x03]]);
+
+        // A pane with no shell forwards nothing; Enter there asks for a retry.
+        // The same controller forwards again once the shell is running.
+        let retries = Rc::new(std::cell::Cell::new(0));
+        let count = Rc::clone(&retries);
+        pane.retry_shell_button().connect_clicked(move |_| count.set(count.get() + 1));
+        let press = |key| {
+            let _ = pane.emit_input_key_for_test(key, gtk4::gdk::ModifierType::empty());
+        };
+        forwarded.borrow_mut().clear();
+
+        pane.set_shell_startup_failure(Some("not found"));
+        press(gtk4::gdk::Key::a);
+        assert_eq!(retries.get(), 0);
+        press(gtk4::gdk::Key::Return);
+        press(gtk4::gdk::Key::KP_Enter);
+        assert_eq!(retries.get(), 2);
+        assert!(forwarded.borrow().is_empty(), "no shell, no input");
+
+        pane.set_shell_startup_failure(None);
+        press(gtk4::gdk::Key::a);
+        press(gtk4::gdk::Key::Return);
+        assert_eq!(forwarded.borrow().as_slice(), &[b"a".to_vec(), b"\r".to_vec()]);
+        assert_eq!(retries.get(), 2);
         window.close();
     }
 

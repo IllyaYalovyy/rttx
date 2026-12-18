@@ -39,6 +39,7 @@ fn pane_snapshot(
         scrollback_tail: bytes::Bytes::copy_from_slice(scrollback),
         total_scrollback_bytes: scrollback.len() as u64,
         scrollback_complete: true,
+        startup_error: None,
     }
 }
 

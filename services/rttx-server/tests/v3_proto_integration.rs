@@ -1449,6 +1449,7 @@ fn v3_wire_compat_missing_optional_fields_default_to_zero_values() {
         scrollback_tail: bytes::Bytes::new(),
         total_scrollback_bytes: 0,
         scrollback_complete: false,
+        startup_error: None,
     };
     let mut buf = BytesMut::new();
     encode_frame(&minimal, &mut buf).unwrap();

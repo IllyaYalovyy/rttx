@@ -523,6 +523,14 @@ impl Window {
         });
 
         let win = self.downgrade();
+        let retry_pane = pane_view.downgrade();
+        pane_view.retry_shell_button().connect_clicked(move |_| {
+            if let (Some(win), Some(pane)) = (win.upgrade(), retry_pane.upgrade()) {
+                win.retry_pane_shell(&pane.uuid());
+            }
+        });
+
+        let win = self.downgrade();
         let zoom_pane = pane_view.downgrade();
         pane_view.zoom_button().connect_clicked(move |_| {
             if let (Some(win), Some(pane)) = (win.upgrade(), zoom_pane.upgrade()) {
@@ -534,6 +542,30 @@ impl Window {
         pane_view.vte().connect_bell(move |_| {
             bell_pane.flash_bell();
         });
+    }
+
+    /// Try again to start the shell of a pane that failed to start one.
+    pub(super) fn retry_pane_shell(&self, terminal_uuid: &str) {
+        let pane = self.imp().persistent_terminals.borrow().get(terminal_uuid).cloned();
+        let Some(pane) = pane else { return };
+        let Some((workspace_id, endpoint, runtime_id, runtime_pane_id)) =
+            self.managed_binding_for_terminal(terminal_uuid)
+        else {
+            return;
+        };
+        if !pane.begin_shell_retry() {
+            return;
+        }
+        if let Some(manager) = self.imp().connection_manager.borrow().as_ref() {
+            manager.retry_pane_shell(
+                &workspace_id,
+                &endpoint,
+                &runtime_id,
+                &runtime_pane_id,
+                adw::StyleManager::default().is_dark(),
+                pane.terminal_size(),
+            );
+        }
     }
 
     /// Retry one workspace's connection.
@@ -1033,6 +1065,7 @@ impl Window {
         if !restore.title.is_empty() && pane.custom_title().is_none() {
             pane.set_daemon_title(&restore.title);
         }
+        pane.set_shell_startup_failure(restore.startup_error.as_deref());
         pane.set_connected(true);
 
         if cols > 0 && rows > 0 && (cols != restore.cols || rows != restore.rows) {
@@ -1287,6 +1320,10 @@ impl Window {
                 }
             }
             Payload::Bell(_) => pane.flash_bell(),
+            Payload::PaneShellStatus(status) => match status.startup_error.as_deref() {
+                Some(cause) => pane.report_shell_retry_failure(cause),
+                None => pane.set_shell_startup_failure(None),
+            },
             Payload::ClipboardWrite(write) => {
                 let prefs = crate::store::default_store()
                     .load_preferences()

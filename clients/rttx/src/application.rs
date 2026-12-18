@@ -27,6 +27,11 @@ pub const APP_CSS: &str = "\
         font-weight: bold;
         font-size: 0.9em;
     }
+    .shell-failure-bar {
+        padding: 6px 8px;
+        background: alpha(@warning_bg_color, 0.2);
+        border-bottom: 1px solid alpha(@warning_color, 0.6);
+    }
     .terminal-header {
         padding: 6px 8px;
         border-top-left-radius: 10px;
