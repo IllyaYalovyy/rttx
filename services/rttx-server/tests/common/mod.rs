@@ -380,7 +380,7 @@ pub async fn create_workspace(
     loop {
         match client.recv_or_timeout().await.payload {
             Some(v3::server_envelope::Payload::WorkspaceCreated(rc)) => return rc.runtime_id,
-            Some(v3::server_envelope::Payload::OutputDelta(_)) => {}
+            ref push if is_incidental_push(push.as_ref()) => {}
             other => panic!("expected WorkspaceCreated, got {other:?}"),
         }
     }
@@ -396,7 +396,7 @@ pub async fn attach_rw(client: &mut TestClient, runtime_id: &[u8]) -> v3::Worksp
     loop {
         match client.recv_or_timeout().await.payload {
             Some(v3::server_envelope::Payload::WorkspaceSnapshot(s)) => return s,
-            Some(v3::server_envelope::Payload::OutputDelta(_)) => {}
+            ref push if is_incidental_push(push.as_ref()) => {}
             other => panic!("expected WorkspaceSnapshot, got {other:?}"),
         }
     }
@@ -412,7 +412,7 @@ pub async fn attach_ro(client: &mut TestClient, runtime_id: &[u8]) -> v3::Worksp
     loop {
         match client.recv_or_timeout().await.payload {
             Some(v3::server_envelope::Payload::WorkspaceSnapshot(s)) => return s,
-            Some(v3::server_envelope::Payload::OutputDelta(_)) => {}
+            ref push if is_incidental_push(push.as_ref()) => {}
             other => panic!("expected WorkspaceSnapshot, got {other:?}"),
         }
     }
@@ -440,7 +440,7 @@ pub async fn create_pane_with_cwd(
     loop {
         match client.recv_or_timeout().await.payload {
             Some(v3::server_envelope::Payload::PaneCreated(pc)) => return pc.pane_id,
-            Some(v3::server_envelope::Payload::OutputDelta(_)) => {}
+            ref push if is_incidental_push(push.as_ref()) => {}
             other => panic!("expected PaneCreated, got {other:?}"),
         }
     }
@@ -507,7 +507,7 @@ pub async fn terminate_workspace(client: &mut TestClient, runtime_id: &[u8]) {
     loop {
         match client.recv_or_timeout().await.payload {
             Some(v3::server_envelope::Payload::WorkspaceTerminated(_)) => return,
-            Some(v3::server_envelope::Payload::OutputDelta(_)) => {}
+            ref push if is_incidental_push(push.as_ref()) => {}
             other => panic!("expected WorkspaceTerminated, got {other:?}"),
         }
     }
