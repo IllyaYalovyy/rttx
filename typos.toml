@@ -1,0 +1,9 @@
+[files]
+extend-exclude = ["Cargo.lock", "*.snap", "target/"]
+
+[default.extend-words]
+# Terminal control names that look like typos.
+hts = "hts"
+ot = "ot"
+# Fragments of words selected in tests.
+hel = "hel"

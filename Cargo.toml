@@ -1,41 +1,92 @@
 [workspace]
-members = [
-    "clients/rttx",
-    "services/rttx-server",
-    "protocols/rttx-proto",
-]
+members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "1.1.6"
+version = "2.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.93"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/IllyaYalovyy/rttx"
+authors = ["Illya Yalovyy"]
+publish = false
 
 [workspace.dependencies]
-# Internal
-rttx-proto = { path = "protocols/rttx-proto" }
+# Internal crates.
+rttx-proto = { path = "crates/rttx-proto" }
+rttx-term = { path = "crates/rttx-term" }
 
-# Protocol serialization
-prost = { version = "0.13", features = ["std", "prost-derive"] }
-prost-build = "0.13"
+# Terminal emulation.
+alacritty_terminal = "0.26"
+
+# Serialization and wire format.
+bitflags = { version = "2", features = ["serde"] }
 bytes = "1"
-
-# Serialization
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+uuid = { version = "1", features = ["serde", "v7"] }
 
-# Async runtime
-tokio = { version = "1.53.3" }
+# Runtime.
+tokio-util = { version = "0.7", features = ["codec"] }
 
-# Utilities
-uuid = { version = "1", features = ["v4"] }
+# System interfaces.
+
+# Diagnostics.
 thiserror = "2"
-
-# Logging
 tracing = "0.1"
-tracing-appender = "0.2"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
 
-# Dev/test
-tempfile = "3"
+# Tests.
 pretty_assertions = "1"
 proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Restriction lints worth enforcing everywhere.
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+# Pedantic/nursery lints that cost more than they give in this code base.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_const_for_fn = "allow"
+option_if_let_else = "allow"
+redundant_pub_crate = "allow"
+significant_drop_tightening = "allow"
+similar_names = "allow"
+suspicious_operation_groupings = "allow"
+
+# `cargo run --profile fast`: debug build of our code on top of optimised
+# dependencies. The GUI stack (text shaping, wgpu) is sluggish unoptimised.
+[profile.fast]
+inherits = "dev"
+
+[profile.fast.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+
+# The server deployed to remote hosts: small and self-contained.
+[profile.server]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+strip = true

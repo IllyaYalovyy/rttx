@@ -1,0 +1,8 @@
+# Test runner settings. Tests drive real shells through PTYs; a hung one is
+# killed instead of stalling the run.
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+fail-fast = false
+
+[profile.ci]
+failure-output = "immediate-final"
