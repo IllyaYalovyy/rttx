@@ -40,30 +40,116 @@ settings.
   once, links opened with Ctrl and a click, typing into all panes of a tab,
   zoom, colour schemes for light and dark, and shortcuts you can rebind.
 
-## Building
+## Requirements
 
-The toolchain is pinned in `rust-toolchain.toml`; [just] runs everything.
+To run: Linux on x86_64 with Wayland or X11, graphics drivers for Vulkan or
+OpenGL (Mesa has both), `libxkbcommon` and a monospace font. Any current
+desktop has all of that. Remote hosts are reached with the system's `ssh`.
+
+To build: a C compiler, `git`, `pkg-config`, the headers of `libxkbcommon`,
+[just] and [rustup]. The first build needs the network.
+
+Fedora:
 
 ```sh
-just tools     # once: the tools the recipes use
-just ci        # format, lint, spelling, licences, tests, documentation
-just dist      # the application and the server, as packaged
-just deb       # dist/rttx_*.deb
-just rpm       # dist/x86_64/rttx-*.rpm
+sudo dnf install gcc git just pkgconf-pkg-config libxkbcommon-devel
 ```
 
-To try it without installing, with its files in a directory of its own:
+Debian, Ubuntu, Pop!_OS:
+
+```sh
+sudo apt install build-essential git just pkg-config libxkbcommon-dev
+```
+
+Where there is no `just` package, `cargo install --locked just` builds it
+once Rust is there.
+
+Rust, for your user, if `rustup` is not installed yet:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+```
+
+## Build and run
+
+```sh
+git clone --branch iced https://github.com/IllyaYalovyy/rttx.git
+cd rttx
+rustup toolchain install    # the version, components and musl target pinned in rust-toolchain.toml
+just run                    # builds the application and the server, then starts it
+```
+
+The first build compiles the toolkit and takes a while; later ones are
+quick. `just dist` only builds:
+
+| What | Where |
+| --- | --- |
+| The application | `target/release/rttx` |
+| The server, one static executable | `target/x86_64-unknown-linux-musl/server/rttx-server` |
+
+The application looks for the server in the file named by `RTTX_SERVER`,
+then next to itself, then on the `PATH`; `just run` names the one it built.
+
+To keep every file of a trial in one directory, set `RTTX_HOME`:
+
+```sh
+RTTX_HOME=~/rttx-try just run
+```
+
+## Install
+
+For your user, without root; `~/.local/bin` has to be on the `PATH`:
 
 ```sh
 just dist
-RTTX_HOME=/tmp/rttx-try RTTX_SERVER=target/x86_64-unknown-linux-musl/server/rttx-server \
-    target/release/rttx
+just prefix="$HOME/.local" install
+rttx
+```
+
+This puts `rttx` and `rttx-server` in `~/.local/bin` and adds rttx to the
+applications of the desktop. Remove it with:
+
+```sh
+rm ~/.local/bin/rttx ~/.local/bin/rttx-server \
+    ~/.local/share/applications/io.github.IllyaYalovyy.rttx.desktop \
+    ~/.local/share/metainfo/io.github.IllyaYalovyy.rttx.metainfo.xml \
+    ~/.local/share/icons/hicolor/scalable/apps/io.github.IllyaYalovyy.rttx.svg
+```
+
+Or build a package and install that:
+
+```sh
+just tools     # once: cargo-deb, and the tools of the checks
+just deb       # dist/rttx_*.deb
+just rpm       # dist/x86_64/rttx-*.rpm; needs `sudo dnf builddep packaging/rttx.spec`
 ```
 
 The RPM is built from `packaging/rttx.spec`, which COPR can build from this
 repository (`.copr/Makefile`) once internet access during builds is enabled
 for the project: the server is linked against musl, for which Fedora ships
 no Rust target, so the build fetches the pinned toolchain.
+
+## First steps
+
+- The `+` in the header bar opens a tab; the button next to it opens the
+  drawer with the library, the hosts, the preferences and the shortcuts.
+- A host is added in the drawer under Hosts by its `ssh` destination,
+  `user@host` or a name from `~/.ssh/config`. It has to accept a key or an
+  agent: `ssh -o BatchMode=yes user@host true` must work in a terminal.
+  The first connection installs the server there.
+- "New tab", "Split right" and "Split down" under a host open a pane on it,
+  so one tab can mix hosts.
+- Closing the window leaves the panes running; starting rttx again shows
+  them as they were.
+
+## Developing
+
+```sh
+just tools     # once: the tools the recipes use
+just ci        # format, lint, spelling, licences, unused dependencies, tests, documentation
+just build     # a debug build, after the quick checks
+```
 
 ## Files
 
@@ -115,3 +201,4 @@ GPL-3.0-or-later.
 [libcosmic]: https://github.com/pop-os/libcosmic
 [alacritty_terminal]: https://crates.io/crates/alacritty_terminal
 [just]: https://just.systems
+[rustup]: https://rustup.rs

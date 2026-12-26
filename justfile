@@ -35,6 +35,10 @@ server:
 dist: server
     cargo build --package rttx --release --locked
 
+# Run the application from the build tree, with the server built here.
+run: dist
+    RTTX_SERVER="{{ justfile_directory() }}/target/{{ musl }}/server/rttx-server" target/release/rttx
+
 # Install what `just dist` built, with the desktop entry and the icon.
 install:
     install -Dm755 target/release/rttx "{{ destdir }}{{ prefix }}/bin/rttx"
