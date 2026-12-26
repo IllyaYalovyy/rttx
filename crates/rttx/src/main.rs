@@ -60,10 +60,12 @@ fn host_name() -> String {
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("RTTX_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("RTTX_LOG")
+                // The toolkit warns, each time, of a desktop that does not
+                // take a window's icon from the window. That is no fault.
+                .unwrap_or_else(|_| {
+                    tracing_subscriber::EnvFilter::new("warn,winit_wayland::window::state=error")
+                }))
         .init();
 
     let paths = Paths::from_env(

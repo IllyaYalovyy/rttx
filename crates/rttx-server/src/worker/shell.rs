@@ -4,6 +4,12 @@
 //! rttx knows, it adds start-up code that makes the shell say where it is
 //! (OSC 7) and what it runs (OSC 133). That is how a pane knows its
 //! directory and its running command without watching the process.
+//!
+//! The same code gives each pane a command history of its own, which
+//! stays with the pane for as long as the pane exists: through a restart
+//! of its shell, of the server and of the host. bash and zsh keep it in
+//! the pane's directory. fish keeps a history for each name in its own
+//! directory, and a pane's name there is `rttx_` and its identifier.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +26,7 @@ const FISH: &str = include_str!("shell_files/rttx.fish");
 
 /// Variables describing the terminal that started the server, or the shell
 /// session in it. They say nothing true about a pane.
-const NOT_INHERITED: [&str; 10] = [
+const NOT_INHERITED: [&str; 11] = [
     "TERM",
     "COLORTERM",
     "TERM_PROGRAM",
@@ -31,6 +37,7 @@ const NOT_INHERITED: [&str; 10] = [
     // A terminal that keeps a history for each of its sessions names the
     // file here; one set by the user's own files is set again by them.
     "HISTFILE",
+    HISTORY,
     "RTTX_PANE",
     "RTTX_LOG",
 ];
@@ -38,6 +45,62 @@ const NOT_INHERITED: [&str; 10] = [
 /// Where a zsh started by an rttx keeps the user's own `ZDOTDIR` until its
 /// start-up file hands it back.
 const USER_ZDOTDIR: &str = "RTTX_USER_ZDOTDIR";
+
+/// Tells the start-up code of bash and zsh the file of the pane's history.
+const HISTORY: &str = "RTTX_HISTORY";
+
+/// The history of the shell of the pane kept in `pane_dir`, for the shells
+/// that keep it where they are told to.
+pub(crate) fn history_file(pane_dir: &Path) -> PathBuf {
+    pane_dir.join("history")
+}
+
+/// Where fish keeps the history of a pane's shell, going by the
+/// environment of the server.
+fn fish_history(pane: PaneId) -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let data = set("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(set("HOME")?).join(".local/share")))?;
+    let name = pane.to_string().replace('-', "_");
+    Some(data.join("fish").join(format!("rttx_{name}_history")))
+}
+
+/// Gives a new pane the history of the pane it was made from, as a copy:
+/// from there on each has its own.
+pub(crate) fn inherit_history(from: (PaneId, &Path), to: (PaneId, &Path)) {
+    let files = [
+        (Some(history_file(from.1)), Some(history_file(to.1))),
+        (fish_history(from.0), fish_history(to.0)),
+    ];
+    for (from, to) in files {
+        let (Some(from), Some(to)) = (from, to) else {
+            continue;
+        };
+        match std::fs::copy(&from, &to) {
+            Ok(_) => {}
+            // The shell of that pane has run nothing yet, or is another.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, from = %from.display(), "could not copy a pane's history");
+            }
+        }
+    }
+}
+
+/// Deletes what a pane's shell kept outside the pane's directory.
+pub(crate) fn forget_history(pane: PaneId) {
+    let Some(file) = fish_history(pane) else {
+        return;
+    };
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(%error, file = %file.display(), "could not delete a pane's history");
+        }
+    }
+}
 
 /// Writes the shell start-up files into `dir`.
 pub(crate) fn install(dir: &Path) -> io::Result<()> {
@@ -57,6 +120,7 @@ pub(crate) fn request(
     cwd: Option<&str>,
     size: Size,
     shell_dir: &Path,
+    history: &Path,
     server_env: impl Iterator<Item = (String, String)>,
 ) -> SpawnRequest {
     let mut env: Vec<(String, String)> = server_env
@@ -94,6 +158,7 @@ pub(crate) fn request(
             .unwrap_or_else(|| "/bin/sh".to_owned());
         let args = match Path::new(&shell).file_name().and_then(|name| name.to_str()) {
             Some("bash") => {
+                env.push((HISTORY.to_owned(), path_text(history)));
                 vec![
                     "--rcfile".to_owned(),
                     path_text(&shell_dir.join("bashrc")),
@@ -106,6 +171,7 @@ pub(crate) fn request(
                 }
                 env.retain(|(name, _)| name != "ZDOTDIR");
                 env.push(("ZDOTDIR".to_owned(), path_text(&shell_dir.join("zsh"))));
+                env.push((HISTORY.to_owned(), path_text(history)));
                 vec!["-l".to_owned()]
             }
             Some("fish") => vec![
@@ -176,6 +242,7 @@ mod tests {
             None,
             Size::new(80, 24),
             Path::new("/state/shell"),
+            Path::new("/state/panes/1/history"),
             env(&vars),
         )
     }
@@ -209,6 +276,7 @@ mod tests {
             ("ZDOTDIR", "/other/pane/zsh"),
             ("RTTX_USER_ZDOTDIR", "/home/u/.config/zsh"),
             ("HISTFILE", "/other/pane/history"),
+            ("RTTX_HISTORY", "/other/pane/history"),
         ];
         let zsh = shell_request("/bin/zsh", &inherited);
         assert_eq!(value(&zsh, "ZDOTDIR"), Some("/state/shell/zsh"));
@@ -222,12 +290,32 @@ mod tests {
             .filter(|(name, _)| name == "RTTX_USER_ZDOTDIR");
         assert_eq!(handed_back.count(), 1);
         assert_eq!(value(&zsh, "HISTFILE"), None);
+        assert_eq!(value(&zsh, "RTTX_HISTORY"), Some("/state/panes/1/history"));
 
         // A zsh started by hand in a bash pane reads the user's files too.
         let bash = shell_request("/bin/bash", &inherited);
         assert_eq!(value(&bash, "ZDOTDIR"), Some("/home/u/.config/zsh"));
         assert_eq!(value(&bash, "RTTX_USER_ZDOTDIR"), None);
         assert_eq!(value(&bash, "HISTFILE"), None);
+        assert_eq!(value(&bash, "RTTX_HISTORY"), Some("/state/panes/1/history"));
+
+        // fish keeps its history by name, and a program that is no shell
+        // has none: neither is told of a file.
+        let fish = shell_request("/usr/bin/fish", &inherited);
+        assert_eq!(value(&fish, "RTTX_HISTORY"), None);
+        let program = request(
+            PaneId::new(),
+            &Launch {
+                command: Some(vec!["htop".to_owned()]),
+                ..Launch::default()
+            },
+            None,
+            Size::new(80, 24),
+            Path::new("/state/shell"),
+            Path::new("/state/panes/1/history"),
+            env(&[("SHELL", "/bin/bash"), ("RTTX_HISTORY", "/other")]),
+        );
+        assert_eq!(value(&program, "RTTX_HISTORY"), None);
     }
 
     #[test]
@@ -238,6 +326,7 @@ mod tests {
             None,
             Size::new(80, 24),
             Path::new("/it's here/shell"),
+            Path::new("/state/panes/1/history"),
             env(&[("SHELL", "/usr/bin/fish")]),
         );
         assert_eq!(
@@ -255,6 +344,7 @@ mod tests {
             None,
             Size::new(80, 24),
             Path::new("/s"),
+            Path::new("/state/panes/1/history"),
             env(&[]),
         );
         assert_eq!(
@@ -277,6 +367,7 @@ mod tests {
             None,
             Size::new(80, 24),
             Path::new("/s"),
+            Path::new("/state/panes/1/history"),
             env(&[
                 ("TERM", "dumb"),
                 ("COLUMNS", "10"),
@@ -308,6 +399,7 @@ mod tests {
             None,
             Size::new(80, 24),
             Path::new("/s"),
+            Path::new("/state/panes/1/history"),
             env(&[]),
         );
         assert_eq!(
@@ -322,6 +414,7 @@ mod tests {
             Some("/where/it/was"),
             Size::new(80, 24),
             Path::new("/s"),
+            Path::new("/state/panes/1/history"),
             env(&[]),
         );
         assert_eq!(later.cwd, Some(PathBuf::from("/where/it/was")));

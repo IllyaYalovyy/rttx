@@ -76,7 +76,17 @@ For every pane the worker keeps, under the state directory:
 - `meta.json`: what runs there, in which directory, its name and size;
 - `checkpoint.bin`: the emulator's state, screen and scrollback;
 - `output.<n>.log`: what the program wrote since the checkpoint;
-- `commands.jsonl`: the commands the shell reported, one to a line.
+- `commands.jsonl`: the commands the shell reported, one to a line;
+- `history`: the command history of the pane's shell, for bash and zsh.
+  fish keeps a history for each name in its own directory; a pane's is
+  `rttx_<pane>_history` there, deleted with the pane.
+
+A shell's history is its pane's own. The start-up code rttx adds to the
+shell points it at the pane's file after the user's files had their say,
+and has each command written as it is run. The file starts as a copy: of
+the history of the pane a new pane was made from, or else of the history
+the shell would have had. The user's own history file is read for that
+and never written.
 
 Next to the panes, `config.json` holds the server's settings.
 

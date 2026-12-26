@@ -383,7 +383,8 @@ impl Application for App {
         let mut app = Self::new(core, flags);
         let appearance = app.restyle();
         let settled = app.settle();
-        (app, Task::batch([appearance, settled]))
+        let icon = app.show_icon();
+        (app, Task::batch([appearance, settled, icon]))
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
@@ -485,6 +486,16 @@ impl Application for App {
 }
 
 impl App {
+    /// Gives the window the application's icon.
+    fn show_icon(&self) -> Task<Message> {
+        let icon = crate::icons::application()
+            .and_then(|(rgba, side)| window::icon::from_rgba(rgba, side, side).ok());
+        match (self.core.main_window_id(), icon) {
+            (Some(window), Some(icon)) => window::set_icon(window, icon),
+            _ => Task::none(),
+        }
+    }
+
     /// Changes the state as a message says. What that asks of the world
     /// outside is left with the workspace, for [`App::settle`].
     #[expect(

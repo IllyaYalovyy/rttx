@@ -76,3 +76,55 @@ impl Icon {
         icon::from_svg_bytes(self.svg()).symbolic(true)
     }
 }
+
+/// How many pixels wide and high the window's icon is.
+const APPLICATION_SIZE: u32 = 128;
+
+/// The application's icon as pixels: red, green, blue and alpha of each,
+/// row by row, and how many there are to a side.
+///
+/// A desktop finds the icon of an installed application by its name. A
+/// window that carries its icon has one also where rttx is run from the
+/// build tree, or where the desktop asks the window.
+pub(crate) fn application() -> Option<(Vec<u8>, u32)> {
+    use resvg::{tiny_skia, usvg};
+
+    let drawing = include_bytes!("../../../resources/io.github.IllyaYalovyy.rttx.svg");
+    let tree = usvg::Tree::from_data(drawing, &usvg::Options::default()).ok()?;
+    let mut pixels = tiny_skia::Pixmap::new(APPLICATION_SIZE, APPLICATION_SIZE)?;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a side of an icon is far below what f32 holds exactly"
+    )]
+    let scale = APPLICATION_SIZE as f32 / tree.size().width().max(tree.size().height());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    // Drawn with the colours multiplied by the alpha; wanted without.
+    let rgba = pixels
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    Some((rgba, APPLICATION_SIZE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_application_icon_is_drawn_for_the_window() {
+        let (rgba, side) = application().expect("the icon can be drawn");
+        let side = side as usize;
+        assert_eq!(rgba.len(), side * side * 4);
+        let alpha = |x: usize, y: usize| rgba[(y * side + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0, "nothing in the corner");
+        assert_eq!(alpha(side / 2, side / 2), 255, "the drawing in the middle");
+    }
+}

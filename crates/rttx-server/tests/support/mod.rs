@@ -36,12 +36,19 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
 /// dropped.
 pub(crate) struct Sandbox {
     home: tempfile::TempDir,
+    shell: String,
 }
 
 impl Sandbox {
     pub(crate) fn new() -> Self {
+        Self::with_shell("/bin/bash")
+    }
+
+    /// A sandbox whose panes run this shell.
+    pub(crate) fn with_shell(shell: &str) -> Self {
         Self {
             home: tempfile::tempdir().unwrap(),
+            shell: shell.to_owned(),
         }
     }
 
@@ -59,8 +66,12 @@ impl Sandbox {
             .arg("attach")
             .env("RTTX_HOME", self.home())
             .env("HOME", self.home())
-            .env("SHELL", "/bin/bash")
+            .env("SHELL", &self.shell)
             .env_remove("PROMPT_COMMAND")
+            // What a shell reads and keeps is in the sandbox's home.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("ZDOTDIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

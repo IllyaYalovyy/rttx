@@ -135,7 +135,9 @@ purpose, or left out on purpose; the reason is said.
 | rttx 1 | rttx 2 | |
 |---|---|---|
 | Closing the window leaves everything running | yes | |
-| After a restart of the server: directories, scrollback, screen, shell history per pane | yes | Also the size, so that nothing is rewrapped, and commands by rule. |
+| After a restart of the server: directories, scrollback, screen | yes | Also the size, so that nothing is rewrapped, and commands by rule. |
+| A command history for each pane, which survives the shell; a split starts with the history of the pane it was split from | yes | bash, zsh and fish. A pane by itself starts with a copy of the user's own history, which is never written. |
+| The application's icon in the launcher and for the window | yes | With the desktop entry, once installed. Run from the build tree, the window carries its icon for desktops that take it from there. |
 | The server answers a program's queries with no client attached | yes | |
 | A shell that cannot start says why and can be retried | yes | |
 | A saved directory that is gone: start at home and say so | partly | Starts at home. Not said. |

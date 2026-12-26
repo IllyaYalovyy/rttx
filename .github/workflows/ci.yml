@@ -22,12 +22,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # What libcosmic links against, and the fonts and the shell the tests use.
+      # What libcosmic links against, and the fonts and the shells the tests use.
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            libxkbcommon-dev pkg-config fonts-dejavu-core fontconfig
+            libxkbcommon-dev pkg-config fonts-dejavu-core fontconfig zsh fish
       # rustup reads rust-toolchain.toml: the pinned compiler, its components
       # and the musl target.
       - name: Install the toolchain

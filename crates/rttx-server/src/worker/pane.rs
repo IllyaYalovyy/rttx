@@ -206,6 +206,13 @@ pub(crate) fn create(
     };
     match Store::create(&shared.paths.pane(id), &meta) {
         Ok(store) => {
+            // A pane made from another starts with what that one ran.
+            if let Some(like) = spec.like {
+                shell::inherit_history(
+                    (like, &shared.paths.pane(like)),
+                    (id, &shared.paths.pane(id)),
+                );
+            }
             let emulator = Emulator::new(size, options(shared));
             let mut pane = Pane::new(shared, meta, emulator, store);
             pane.created = Some(reply);
@@ -473,6 +480,7 @@ impl Pane {
         if let Err(error) = self.store.remove() {
             tracing::warn!(%error, pane = %self.id, "could not delete a pane's files");
         }
+        shell::forget_history(self.id);
     }
 
     /// The next moment something is due.
@@ -635,6 +643,7 @@ impl Pane {
             self.meta.cwd.as_deref(),
             self.meta.size,
             &self.shared.paths.shell(),
+            &shell::history_file(&self.shared.paths.pane(self.id)),
             env,
         );
         to_keeper(&ToKeeper::Spawn(request));

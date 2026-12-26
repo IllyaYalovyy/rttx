@@ -16,6 +16,20 @@ done
 if [ -z "$__rttx_login" ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
 unset __rttx_login __rttx_file
 
+# The history of this pane is its own. Its file starts as a copy of the
+# history this shell would have had, and gets each command as it is run, so
+# that it is all there after a crash. Set here, after the user's files had
+# their say and before bash reads the history.
+if [ -n "${RTTX_HISTORY-}" ]; then
+    if [ ! -e "$RTTX_HISTORY" ] && [ -r "${HISTFILE-}" ]; then
+        command cp -- "$HISTFILE" "$RTTX_HISTORY" 2>/dev/null
+    fi
+    HISTFILE=$RTTX_HISTORY
+    shopt -s histappend
+    __rttx_history=1
+fi
+unset RTTX_HISTORY
+
 # Percent-encodes its argument byte by byte.
 __rttx_encode() {
     local LC_ALL=C text=$1 index char
@@ -32,6 +46,7 @@ __rttx_encode() {
 # that a prompt follows.
 __rttx_prompt() {
     local status=$?
+    if [ -n "${__rttx_history-}" ]; then builtin history -a; fi
     printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' \
         "$status" "${HOSTNAME-}" "$(__rttx_encode "$PWD")"
     return "$status"

@@ -9,4 +9,4 @@ Type=Application
 Categories=System;TerminalEmulator;
 Keywords=terminal;tiling;shell;console;command;ssh;remote;split;
 StartupNotify=true
-StartupWMClass=io.github.IllyaYalovyy.rttx
+StartupWMClass=rttx

@@ -28,6 +28,11 @@ settings.
 - **One client per pane.** Several computers can use the same host. Each
   sees all of its panes; taking one over takes it from the other client,
   which is told so. Layouts are not shared.
+- **A history for each pane.** What you ran in a pane is what the Up key
+  and the search of its shell bring back there, in bash, zsh and fish,
+  also after the shell, the server or the host was restarted. A pane split
+  off another starts with that one's history; a pane by itself starts
+  with the history your shell has outside rttx, which rttx never writes.
 - **Tabs at the left.** Every tab shows its number, whether it is on this
   computer or another and how that host's link stands, its name, and where
   its focused pane is: the host and the directory. A mark at its edge
@@ -132,7 +137,9 @@ rttx
 ```
 
 This puts `rttx` and `rttx-server` in `~/.local/bin` and adds rttx to the
-applications of the desktop. Remove it with:
+applications of the desktop, with its icon. Run from the build tree with
+`just run`, rttx is no application the desktop knows: its window shows the
+icon only on desktops that take a window's icon from the window itself. Remove it with:
 
 ```sh
 rm ~/.local/bin/rttx ~/.local/bin/rttx-server \

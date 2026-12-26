@@ -4661,6 +4661,7 @@ dependencies = [
  "notify-rust",
  "png 0.18.1",
  "pretty_assertions",
+ "resvg",
  "rttx-client",
  "rttx-model",
  "rttx-proto",

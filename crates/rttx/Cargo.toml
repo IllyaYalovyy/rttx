@@ -18,6 +18,8 @@ rttx-client.workspace = true
 rttx-model.workspace = true
 rttx-proto.workspace = true
 notify-rust = { version = "4", default-features = false, features = ["z"] }
+# Draws the application's icon for the window; the toolkit builds it anyway.
+resvg = { version = "0.45", default-features = false }
 rustix.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
