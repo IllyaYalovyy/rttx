@@ -18,9 +18,9 @@ const BASHRC: &str = include_str!("shell_files/bashrc");
 const ZSHENV: &str = include_str!("shell_files/zsh/.zshenv");
 const FISH: &str = include_str!("shell_files/rttx.fish");
 
-/// Variables describing the terminal that started the server. They say
-/// nothing true about a pane.
-const NOT_INHERITED: [&str; 9] = [
+/// Variables describing the terminal that started the server, or the shell
+/// session in it. They say nothing true about a pane.
+const NOT_INHERITED: [&str; 10] = [
     "TERM",
     "COLORTERM",
     "TERM_PROGRAM",
@@ -28,9 +28,16 @@ const NOT_INHERITED: [&str; 9] = [
     "COLUMNS",
     "LINES",
     "WINDOWID",
+    // A terminal that keeps a history for each of its sessions names the
+    // file here; one set by the user's own files is set again by them.
+    "HISTFILE",
     "RTTX_PANE",
     "RTTX_LOG",
 ];
+
+/// Where a zsh started by an rttx keeps the user's own `ZDOTDIR` until its
+/// start-up file hands it back.
+const USER_ZDOTDIR: &str = "RTTX_USER_ZDOTDIR";
 
 /// Writes the shell start-up files into `dir`.
 pub(crate) fn install(dir: &Path) -> io::Result<()> {
@@ -55,6 +62,13 @@ pub(crate) fn request(
     let mut env: Vec<(String, String)> = server_env
         .filter(|(name, _)| !NOT_INHERITED.contains(&name.as_str()))
         .collect();
+    // A server started from the pane of another rttx, whose zsh never gave
+    // `ZDOTDIR` back, has that pane's directory there and the user's here.
+    if let Some(at) = env.iter().position(|(name, _)| name == USER_ZDOTDIR) {
+        let (_, user) = env.remove(at);
+        env.retain(|(name, _)| name != "ZDOTDIR");
+        env.push(("ZDOTDIR".to_owned(), user));
+    }
     let mut set = |name: &str, value: String| {
         env.retain(|(existing, _)| existing != name);
         env.push((name.to_owned(), value));
@@ -88,7 +102,7 @@ pub(crate) fn request(
             }
             Some("zsh") => {
                 if let Some(user) = lookup(&env, "ZDOTDIR") {
-                    env.push(("RTTX_USER_ZDOTDIR".to_owned(), user));
+                    env.push((USER_ZDOTDIR.to_owned(), user));
                 }
                 env.retain(|(name, _)| name != "ZDOTDIR");
                 env.push(("ZDOTDIR".to_owned(), path_text(&shell_dir.join("zsh"))));
@@ -187,6 +201,33 @@ mod tests {
 
         let plain = shell_request("/bin/zsh", &[]);
         assert_eq!(value(&plain, "RTTX_USER_ZDOTDIR"), None);
+    }
+
+    #[test]
+    fn what_the_pane_of_another_rttx_left_in_the_environment_is_not_passed_on() {
+        let inherited = [
+            ("ZDOTDIR", "/other/pane/zsh"),
+            ("RTTX_USER_ZDOTDIR", "/home/u/.config/zsh"),
+            ("HISTFILE", "/other/pane/history"),
+        ];
+        let zsh = shell_request("/bin/zsh", &inherited);
+        assert_eq!(value(&zsh, "ZDOTDIR"), Some("/state/shell/zsh"));
+        assert_eq!(
+            value(&zsh, "RTTX_USER_ZDOTDIR"),
+            Some("/home/u/.config/zsh")
+        );
+        let handed_back = zsh
+            .env
+            .iter()
+            .filter(|(name, _)| name == "RTTX_USER_ZDOTDIR");
+        assert_eq!(handed_back.count(), 1);
+        assert_eq!(value(&zsh, "HISTFILE"), None);
+
+        // A zsh started by hand in a bash pane reads the user's files too.
+        let bash = shell_request("/bin/bash", &inherited);
+        assert_eq!(value(&bash, "ZDOTDIR"), Some("/home/u/.config/zsh"));
+        assert_eq!(value(&bash, "RTTX_USER_ZDOTDIR"), None);
+        assert_eq!(value(&bash, "HISTFILE"), None);
     }
 
     #[test]
