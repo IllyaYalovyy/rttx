@@ -1344,6 +1344,50 @@ fn an_open_menu_takes_the_keyboard_and_escape_closes_it_first() {
 }
 
 #[test]
+fn a_pressed_tab_goes_with_the_pointer_until_it_is_let_go_of() {
+    let (mut workspace, _first) = with_one_pane();
+    workspace.act(Action::NewTab);
+    serve(&mut workspace);
+    workspace.act(Action::NewTab);
+    serve(&mut workspace);
+    let ids: Vec<_> = workspace.session.tabs.iter().map(|tab| tab.id).collect();
+    let order = |workspace: &Workspace| -> Vec<_> {
+        workspace.session.tabs.iter().map(|tab| tab.id).collect()
+    };
+
+    // The pointer over the rows moves nothing by itself.
+    workspace.carry_tab_to(2);
+    assert_eq!(order(&workspace), ids);
+
+    workspace.pick_up_tab(ids[0]);
+    assert_eq!(workspace.session.active().map(|tab| tab.id), Some(ids[0]));
+    workspace.take_effects();
+    // Its own row: nothing to do, and nothing to save.
+    workspace.carry_tab_to(0);
+    assert_eq!(order(&workspace), ids);
+    assert!(
+        !workspace
+            .take_effects()
+            .contains(&Effect::Save(Stored::Session))
+    );
+    workspace.carry_tab_to(1);
+    // A row says twice that the pointer came to it.
+    workspace.carry_tab_to(1);
+    assert_eq!(order(&workspace), [ids[1], ids[0], ids[2]]);
+    workspace.carry_tab_to(2);
+    assert_eq!(order(&workspace), [ids[1], ids[2], ids[0]]);
+    assert!(
+        workspace
+            .take_effects()
+            .contains(&Effect::Save(Stored::Session))
+    );
+
+    workspace.put_tab_down();
+    workspace.carry_tab_to(0);
+    assert_eq!(order(&workspace), [ids[1], ids[2], ids[0]]);
+}
+
+#[test]
 fn tabs_can_be_moved_detached_and_closed_but_one() {
     let (mut workspace, first) = with_one_pane();
     workspace.act(Action::NewTab);
@@ -1363,6 +1407,13 @@ fn tabs_can_be_moved_detached_and_closed_but_one() {
     assert_eq!(order(&workspace), [ids[2], ids[0], ids[1]]);
     workspace.move_tab(ids[1], true);
     assert_eq!(order(&workspace), [ids[2], ids[0], ids[1]], "already last");
+
+    // The shortcuts move the tab that is shown.
+    workspace.activate(ids[1]);
+    workspace.act(Action::MoveTabUp);
+    assert_eq!(order(&workspace), [ids[2], ids[1], ids[0]]);
+    workspace.act(Action::MoveTabDown);
+    assert_eq!(order(&workspace), [ids[2], ids[0], ids[1]]);
     workspace.take_effects();
 
     // A detached tab leaves the list; its pane is not closed.

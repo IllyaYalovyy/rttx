@@ -70,10 +70,10 @@ purpose, or left out on purpose; the reason is said.
 |---|---|---|
 | List at the left: number, icon, name, host and directory, close | yes | A narrow window keeps numbers, icons and marks. |
 | Activity bar: writing, unread | yes | And a third state: a pane rang or asked for attention. |
-| Row menu: Rename, Close, Close Others | yes | Also Move up, Move down and Detach. |
+| Row menu: Rename, Close, Close Others | yes | On the right button and on a button in every row. Also Move up, Move down and Detach. |
 | … Close All | no | |
 | Double click or `F2` renames | yes | Double click and `Shift+F2`; `F2` renames the pane. |
-| Drag a row to reorder | partly | Move up and Move down in the menu. |
+| Drag a row to reorder | yes | Also Move up and Move down in the menu, and `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown`. |
 | A workspace is named after its directory until renamed | partly | A tab is "Tab N" until renamed; its second line shows the host and the directory. |
 | New Workspace dialog: pick a place to start in | no | A new tab starts where the focused pane is, or in the default directory. |
 | `Ctrl+Tab`, `Alt+1`…`9` | yes | |
@@ -171,7 +171,7 @@ workspaces. None of these is in rttx 2 either.
 2. File paths as links, and the pointer over a link.
 3. Editors in the window for commands, places, hosts and shortcuts.
 4. Repair Terminal; Confidential Mode. Both need a word from the server.
-5. Drag a pane's header to move it, drag a tab to reorder.
+5. Drag a pane's header to move it.
 6. Colour schemes from the user's folder, Tilix files among them; the
    theme button.
 7. The preferences that do nothing yet: scroll on keystroke and on

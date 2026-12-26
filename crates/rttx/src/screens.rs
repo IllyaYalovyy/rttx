@@ -206,6 +206,31 @@ impl Scene {
         self.point_at(x, y);
     }
 
+    /// Presses the left button at a point of the window, moves the
+    /// pointer along the others with the button held, and lets go.
+    fn drag(&mut self, from: (f32, f32), along: &[(f32, f32)]) {
+        self.settle();
+        let said = {
+            let mut stage = Stage::new(self.size, self.window.view(self.id));
+            stage.take();
+            stage.point_at(from.0, from.1);
+            stage.button(mouse::Button::Left, true);
+            for &(x, y) in along {
+                stage.point_at(x, y);
+            }
+            stage.button(mouse::Button::Left, false);
+            stage.take()
+        };
+        for action in said {
+            drop(self.window.update(action));
+        }
+        // What the window hears of a button wherever it is let go of.
+        self.tell(Message::Released);
+        if let Some(&(x, y)) = along.last() {
+            self.point_at(x, y);
+        }
+    }
+
     /// What the window shows, on a screen with `scale` pixels to the point.
     fn picture(&mut self, scale: f32) -> Picture {
         self.settle();
@@ -546,6 +571,64 @@ fn the_menu_of_a_tab_is_opened_and_used_with_the_pointer() {
         .map(|tab| tab.id)
         .collect();
     assert_eq!(moved, [tabs[1], tabs[0], tabs[2]]);
+}
+
+#[test]
+fn a_tab_is_dragged_to_another_place_of_the_list() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let order = |scene: &mut Scene| -> Vec<_> {
+        scene
+            .workspace()
+            .session
+            .tabs
+            .iter()
+            .map(|tab| tab.id)
+            .collect()
+    };
+    let tabs = order(&mut scene);
+    // The rows of the list, from the top.
+    let rows = [78.0, 124.0, 170.0];
+
+    // From the first row over the second to the third.
+    scene.drag((100.0, rows[0]), &[(100.0, rows[1]), (100.0, rows[2])]);
+    assert_eq!(order(&mut scene), [tabs[1], tabs[2], tabs[0]]);
+    assert_eq!(scene.workspace().carried_tab, None);
+    assert_eq!(
+        scene.workspace().session.active().map(|tab| tab.id),
+        Some(tabs[0]),
+        "the tab that was pressed is the one shown"
+    );
+
+    // Let go of, it stays: the pointer over the rows moves nothing.
+    scene.drag((400.0, 300.0), &[(100.0, rows[0])]);
+    assert_eq!(order(&mut scene), [tabs[1], tabs[2], tabs[0]]);
+
+    // A press without a move shows the tab and leaves it where it is.
+    scene.click(100.0, rows[0], mouse::Button::Left);
+    scene.tell(Message::Released);
+    assert_eq!(order(&mut scene), [tabs[1], tabs[2], tabs[0]]);
+    assert_eq!(
+        scene.workspace().session.active().map(|tab| tab.id),
+        Some(tabs[1])
+    );
+}
+
+#[test]
+fn the_button_of_a_row_opens_the_menu_of_its_tab() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let second = scene.workspace().session.tabs[1].id;
+    let shown = scene.workspace().session.active().map(|tab| tab.id);
+    // The button before the one that closes, in the second row.
+    scene.click(crate::sidebar::WIDTH - 46.0, 124.0, mouse::Button::Left);
+    assert_eq!(scene.workspace().menu, Some(Menu::Tab(second)));
+    assert_eq!(
+        scene.workspace().session.active().map(|tab| tab.id),
+        shown,
+        "the button is no press on the row"
+    );
+    scene.picture(1.0).expect("menu-tab-button");
+    scene.click(crate::sidebar::WIDTH - 46.0, 124.0, mouse::Button::Left);
+    assert_eq!(scene.workspace().menu, None);
 }
 
 #[test]

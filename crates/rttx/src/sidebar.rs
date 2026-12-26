@@ -9,6 +9,7 @@ use cosmic::{Element, Theme, theme};
 
 use crate::app::{App, Message};
 use crate::icons::Icon;
+use crate::view::hint;
 use crate::workspace::{Activity, Health, Menu, TabSummary};
 
 /// How wide the list is.
@@ -71,7 +72,7 @@ impl App {
             .enumerate()
             .map(|(index, tab)| {
                 let id = tab.id;
-                let row = tab_row(index, tab, narrow);
+                let row = tab_row(index, tab, narrow, self.workspace.carried_tab == Some(id));
                 let menu = Menu::Tab(id);
                 if self.workspace.menu.as_ref() == Some(&menu) {
                     widget::popover(row)
@@ -99,8 +100,9 @@ impl App {
 }
 
 /// One tab: what goes on in it, its number, how its hosts are, its name
-/// and where it is.
-fn tab_row<'a>(index: usize, tab: TabSummary, narrow: bool) -> Element<'a, Message> {
+/// and where it is. A row is pressed to show its tab and dragged to move
+/// it; what else is done to a tab is in its menu.
+fn tab_row<'a>(index: usize, tab: TabSummary, narrow: bool, carried: bool) -> Element<'a, Message> {
     let TabSummary {
         id,
         name,
@@ -141,7 +143,7 @@ fn tab_row<'a>(index: usize, tab: TabSummary, narrow: bool) -> Element<'a, Messa
             color: Some(health_color(health, theme)),
         }));
 
-    let mut row = widget::row::with_capacity(5)
+    let mut row = widget::row::with_capacity(6)
         .spacing(if narrow { 6 } else { 8 })
         .align_y(Alignment::Center)
         .height(Length::Fixed(ROW))
@@ -158,12 +160,18 @@ fn tab_row<'a>(index: usize, tab: TabSummary, narrow: bool) -> Element<'a, Messa
                     .class(theme::Text::Custom(faint)),
             );
         }
+        let more = button::icon(Icon::More.handle())
+            .extra_small()
+            .on_press(Message::Menu(Menu::Tab(id)));
         let close = button::icon(Icon::Close.handle())
             .extra_small()
             .on_press(Message::CloseTab(id));
+        let buttons = widget::row::with_capacity(2)
+            .push(hint(more, "Rename, move, detach or close the tab"))
+            .push(hint(close, "Close the tab and end its programs"));
         row = row
             .push(container(label).clip(true).width(Length::Fill))
-            .push(close);
+            .push(buttons);
     }
     let row = container(row)
         .padding([0, 6, 0, 2])
@@ -175,10 +183,14 @@ fn tab_row<'a>(index: usize, tab: TabSummary, narrow: bool) -> Element<'a, Messa
             ..container::Style::default()
         }));
     let row = container(row).padding([0, 4]);
-    let row = widget::mouse_area(row)
-        .on_press(Message::Activate(id))
+    let mut row = widget::mouse_area(row)
+        .on_press(Message::PickUpTab(id))
+        .on_enter(Message::OverTab(index))
         .on_double_click(Message::RenameTab(id))
         .on_right_press(Message::Menu(Menu::Tab(id)));
+    if carried {
+        row = row.interaction(cosmic::iced::mouse::Interaction::Grabbing);
+    }
     if narrow {
         widget::tooltip(row, text::caption(words), Position::Right).into()
     } else {

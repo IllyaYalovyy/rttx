@@ -53,6 +53,11 @@ impl Workspace {
                     .activate_index(usize::from(number.saturating_sub(1)));
                 self.tab_changed();
             }
+            Action::MoveTabUp | Action::MoveTabDown => {
+                if let Some(tab) = self.session.active().map(|tab| tab.id) {
+                    self.move_tab(tab, action == Action::MoveTabDown);
+                }
+            }
             Action::RenameTab => {
                 if let Some(tab) = self.session.active() {
                     self.dialog = Some(Dialog::RenameTab {

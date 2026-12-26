@@ -20,6 +20,10 @@ pub enum Action {
     Tab(u8),
     /// Rename the current tab.
     RenameTab,
+    /// Move the current tab one place up in the list.
+    MoveTabUp,
+    /// Move the current tab one place down in the list.
+    MoveTabDown,
     /// Split the focused pane, placing a new pane to its right.
     SplitRight,
     /// Split the focused pane, placing a new pane below it.
@@ -111,6 +115,8 @@ impl Action {
         actions.extend((1..=9).map(Self::Tab));
         actions.extend([
             Self::RenameTab,
+            Self::MoveTabUp,
+            Self::MoveTabDown,
             Self::SplitRight,
             Self::SplitDown,
             Self::ClosePane,
@@ -186,6 +192,8 @@ impl Action {
             Self::PreviousTab => ("previous-tab", "Switch to the previous tab"),
             Self::Tab(_) => ("tab", "Switch to a tab"),
             Self::RenameTab => ("rename-tab", "Rename the tab"),
+            Self::MoveTabUp => ("move-tab-up", "Move the tab up in the list"),
+            Self::MoveTabDown => ("move-tab-down", "Move the tab down in the list"),
             Self::SplitRight => ("split-right", "Split the pane to the right"),
             Self::SplitDown => ("split-down", "Split the pane downwards"),
             Self::ClosePane => ("close-pane", "Close the pane"),
@@ -239,7 +247,7 @@ mod tests {
     #[test]
     fn every_action_is_listed_once_in_declaration_order() {
         let all = Action::all();
-        assert_eq!(all.len(), 52);
+        assert_eq!(all.len(), 54);
         let mut sorted = all.clone();
         sorted.sort();
         sorted.dedup();

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use cosmic::app::{Core, Task};
 use cosmic::iced::futures::{StreamExt, stream};
-use cosmic::iced::{self, Event, Size, Subscription, clipboard, event, keyboard, window};
+use cosmic::iced::{self, Event, Size, Subscription, clipboard, event, keyboard, mouse, window};
 use cosmic::widget;
 use cosmic::{Application, ApplicationExt, Element};
 use rttx_client::{Identity, Link, LinkError, LinkEvent, State, Target};
@@ -131,8 +131,13 @@ pub(crate) enum Message {
     Pasted(PaneRef, Option<String>),
     /// A shortcut's action, chosen with the pointer.
     Act(Action),
-    /// Show a tab.
-    Activate(TabId),
+    /// A tab's row was pressed: show the tab, which goes with the pointer
+    /// while the button is held.
+    PickUpTab(TabId),
+    /// The pointer came to the row at this place of the list of tabs.
+    OverTab(usize),
+    /// The left button was let go of, or the pointer left the window.
+    Released,
     /// Close a tab with its panes.
     CloseTab(TabId),
     /// The window has a new size.
@@ -445,6 +450,14 @@ impl Application for App {
                 Event::Window(window::Event::Resized(size) | window::Event::Opened { size, .. }),
                 _,
             ) => Some(Message::Window(size)),
+            // Wherever the button is let go of, what was carried is put
+            // down; so it is when the pointer leaves the window.
+            (
+                Event::Mouse(
+                    mouse::Event::ButtonReleased(mouse::Button::Left) | mouse::Event::CursorLeft,
+                ),
+                _,
+            ) => Some(Message::Released),
             _ => None,
         })
     }
@@ -497,7 +510,9 @@ impl Application for App {
             Message::Ratio(path, ratio) => self.workspace.set_ratio(&path, ratio),
             Message::Pasted(pane, text) => self.workspace.paste(&pane, text.unwrap_or_default()),
             Message::Act(action) => self.workspace.act(action),
-            Message::Activate(tab) => self.workspace.activate(tab),
+            Message::PickUpTab(tab) => self.workspace.pick_up_tab(tab),
+            Message::OverTab(index) => self.workspace.carry_tab_to(index),
+            Message::Released => self.workspace.put_tab_down(),
             Message::CloseTab(tab) => self.workspace.close_tab(tab),
             Message::Window(size) => self.resized(size),
             Message::Focus(pane) => self.workspace.focus(&pane),

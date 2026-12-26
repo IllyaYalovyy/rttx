@@ -315,6 +315,8 @@ pub(crate) struct Workspace {
     pub(crate) notice: Option<String>,
     /// The menu that is open, if any.
     pub(crate) menu: Option<Menu>,
+    /// The tab that was pressed in the list and goes with the pointer.
+    pub(crate) carried_tab: Option<TabId>,
     /// Hosts on which a tab opens as soon as they are connected.
     tabs_due: BTreeSet<HostKey>,
     /// A key whose press the smart clipboard took: its release is not
@@ -380,6 +382,7 @@ impl Workspace {
             menu: None,
             tabs_due: BTreeSet::new(),
             taken_key: None,
+            carried_tab: None,
             keymap,
             scheme,
             links: BTreeMap::new(),

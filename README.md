@@ -171,7 +171,12 @@ no Rust target, so the build fetches the pinned toolchain.
   so one tab can mix hosts. `+`, the split buttons in a pane's header and
   the shortcuts open the new pane on the host of the focused one.
 - The right mouse button opens a menu for the pane or the tab under the
-  pointer.
+  pointer; the `⋮` button in a pane's header and in a tab's row opens
+  the same menu.
+- **Tabs:** to rename one, double-click it, press `Shift+F2`, or choose
+  "Rename the tab…" in its menu. To move one, drag its row, or press
+  `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown`. Its menu also detaches it
+  (the panes keep running) and closes it or all the others.
 - Closing the window leaves the panes running; starting rttx again shows
   them as they were.
 

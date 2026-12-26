@@ -168,12 +168,12 @@ impl App {
             ),
             entry(
                 "Move up",
-                None,
+                self.keys(Action::MoveTabUp),
                 (!first).then_some(Message::MoveTab(tab, false)),
             ),
             entry(
                 "Move down",
-                None,
+                self.keys(Action::MoveTabDown),
                 (!last).then_some(Message::MoveTab(tab, true)),
             ),
             line(),

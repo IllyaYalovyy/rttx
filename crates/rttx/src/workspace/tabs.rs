@@ -237,6 +237,30 @@ impl Workspace {
             self.save(Stored::Session);
         }
     }
+
+    /// A tab was pressed in the list: it is shown, and goes with the
+    /// pointer until the button is let go of.
+    pub(crate) fn pick_up_tab(&mut self, tab: TabId) {
+        self.activate(tab);
+        self.carried_tab = Some(tab);
+    }
+
+    /// The pointer came to the row at `index` of the list: a tab that is
+    /// carried takes that place.
+    pub(crate) fn carry_tab_to(&mut self, index: usize) {
+        let Some(tab) = self.carried_tab else {
+            return;
+        };
+        let from = self.session.tabs.iter().position(|other| other.id == tab);
+        if from.is_some_and(|from| from != index) && self.session.move_tab(tab, index) {
+            self.save(Stored::Session);
+        }
+    }
+
+    /// The button was let go of: a carried tab stays where it is.
+    pub(crate) fn put_tab_down(&mut self) {
+        self.carried_tab = None;
+    }
 }
 
 #[cfg(test)]

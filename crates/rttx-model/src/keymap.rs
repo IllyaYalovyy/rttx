@@ -24,7 +24,7 @@ pub const UNBOUND: &str = "none";
 pub const DEFAULT_LEADER: &str = "Ctrl+;";
 
 /// The built-in bindings. `quit` has none.
-const DEFAULTS: [(&str, Action); 53] = [
+const DEFAULTS: [(&str, Action); 55] = [
     ("Ctrl+Shift+T", Action::NewTab),
     ("Ctrl+Shift+W", Action::ClosePane),
     ("Ctrl+Shift+Q", Action::CloseTab),
@@ -43,6 +43,8 @@ const DEFAULTS: [(&str, Action); 53] = [
     ("Alt+9", Action::Tab(9)),
     ("F2", Action::RenamePane),
     ("Shift+F2", Action::RenameTab),
+    ("Ctrl+Shift+PageUp", Action::MoveTabUp),
+    ("Ctrl+Shift+PageDown", Action::MoveTabDown),
     ("Ctrl+Shift+E", Action::SplitRight),
     ("Ctrl+Shift+O", Action::SplitDown),
     ("Ctrl+Shift+Z", Action::ZoomPane),
@@ -313,6 +315,14 @@ mod tests {
             (
                 press(Key::Named(NamedKey::F(2)), Mods::SHIFT),
                 Action::RenameTab,
+            ),
+            (
+                press(Key::Named(NamedKey::PageUp), CTRL_SHIFT),
+                Action::MoveTabUp,
+            ),
+            (
+                press(Key::Named(NamedKey::PageDown), CTRL_SHIFT),
+                Action::MoveTabDown,
             ),
             (ch('e', CTRL_SHIFT), Action::SplitRight),
             (ch('o', CTRL_SHIFT), Action::SplitDown),

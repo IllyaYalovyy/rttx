@@ -46,7 +46,9 @@ settings, sessions and servers start fresh.
   the directory, detach, close) and for a tab (rename, move, detach,
   close, close the others). `Shift` and the right button go to the
   program in the pane. A pane's header has buttons to split right, split
-  down and zoom, and one for the same menu.
+  down and zoom, and one for the same menu; so has every tab in the list.
+- **Tabs are dragged to where they belong**, or moved with
+  `Ctrl+Shift+PageUp` and `Ctrl+Shift+PageDown`.
 - **Connecting to another computer is one field.** A button in the header
   opens it: `user@host`, Enter, and a tab opens there as soon as the host
   is connected. A tab asked for on a host that is not connected opens
