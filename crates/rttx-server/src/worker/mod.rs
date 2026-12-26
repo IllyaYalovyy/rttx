@@ -319,6 +319,15 @@ impl Shared {
             self.broadcast(&Event::Stopping(reason));
             tokio::time::sleep(FAREWELL).await;
         }
+        if matches!(order, Some(ToKeeper::Stop)) {
+            // The keeper still listens for the moment it takes to end. Who
+            // connected now would be let in by a server that is leaving, so
+            // the socket goes first: once a client sees its connection
+            // close, the next one starts a new server.
+            if let Err(error) = std::fs::remove_file(self.paths.socket()) {
+                tracing::warn!(%error, "could not remove the socket");
+            }
+        }
         if let Some(order) = order {
             to_keeper(&order);
         }

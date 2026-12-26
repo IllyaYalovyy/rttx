@@ -668,6 +668,10 @@ fn the_server_can_be_inspected_and_stopped_from_a_shell() {
     );
 
     assert_eq!(sandbox.command(&["stop"]), "The server has stopped.\n");
+    assert!(
+        !sandbox.home().join("run/server.sock").exists(),
+        "a server that has stopped lets nobody in"
+    );
     client.wait_for("the notice", |event| {
         matches!(event, Event::Stopping(StopReason::Shutdown)).then_some(())
     });
