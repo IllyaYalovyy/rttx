@@ -226,6 +226,7 @@ impl Emulator {
             self.parser.stop_sync(&mut self.term);
             self.size = size;
             self.term.resize(Grid::from(size));
+            self.account_for_every_cell();
             // Resizing resets the scroll region to the whole screen.
             self.scanner.set_scroll_region(None);
         }

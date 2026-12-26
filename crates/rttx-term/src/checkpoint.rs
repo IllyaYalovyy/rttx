@@ -359,7 +359,7 @@ impl Emulator {
     /// clears it and overwrites the primary screen's saved cursor, and every
     /// switch drops the selection and resets the keyboard mode; all of that
     /// is put back.
-    fn with_hidden_screen<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn with_hidden_screen<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
         let alternate = self
             .term
             .mode()
@@ -381,6 +381,22 @@ impl Emulator {
         self.term
             .set_keyboard_mode(keyboard, KeyboardModesApplyBehavior::Replace);
         result
+    }
+
+    /// Makes the emulator treat every cell of every row as written.
+    ///
+    /// When it clears a row, the emulator skips the cells after the last one
+    /// written, taking them to look like the row's final cell. A row that
+    /// was filled with a background colour and then widened breaks that
+    /// assumption: its coloured cells would survive being cleared. Called
+    /// after rows change width, this keeps clearing complete.
+    pub(crate) fn account_for_every_cell(&mut self) {
+        touch_last_cells(self.term.grid_mut());
+        // The other screen changes width as well. The alternate one is
+        // cleared whenever it is entered, so only the primary one matters.
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.with_hidden_screen(|emulator| touch_last_cells(emulator.term.grid_mut()));
+        }
     }
 
     /// Rebuilds a terminal from a checkpoint.
@@ -512,6 +528,15 @@ fn capture_pen(cursor: &GridCursor<Cell>) -> Pen {
         link,
         line_drawing: sets
             .map(|set| cursor.charsets[set] == StandardCharset::SpecialCharacterAndLineDrawing),
+    }
+}
+
+/// Reaches for the last cell of every row, which records the whole row as
+/// in use.
+fn touch_last_cells(grid: &mut CellGrid<Cell>) {
+    let last = grid.last_column();
+    for line in grid.topmost_line().0..=grid.bottommost_line().0 {
+        let _: &mut Cell = &mut grid[GridLine(line)][last];
     }
 }
 

@@ -787,3 +787,20 @@ mod search {
         );
     }
 }
+
+#[test]
+fn a_coloured_row_that_was_widened_is_cleared_completely() {
+    let mut emulator = Emulator::new(Size::new(8, 3), Options::default());
+    // Scrolling fills the rows that come in with the background colour.
+    emulator.advance(b"\x1b[41m\x1b[3S\x1b[0m");
+    emulator.resize(Size::new(12, 3));
+    emulator.advance(b"\x1b[3T");
+
+    let frame = emulator.frame();
+    let coloured = frame
+        .lines
+        .iter()
+        .flat_map(|line| &line.runs)
+        .any(|run| run.style.bg != Color::Default);
+    assert!(!coloured, "{:#?}", frame.lines);
+}
