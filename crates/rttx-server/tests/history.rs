@@ -10,6 +10,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rttx_proto::ids::PaneId;
 use rttx_proto::message::{Event, PaneInfo, PaneSpec, PaneStatus, Request, Response};
@@ -147,6 +148,9 @@ fn zsh_keeps_a_history_for_each_pane() {
         "HISTFILE=~/.zsh_history\nHISTSIZE=100\nSAVEHIST=100\nPS1='$ '\n",
     )
     .unwrap();
+    // Some systems set completion up for everyone, and ask about the
+    // directories of a machine like the one that checks every change.
+    std::fs::write(sandbox.home().join(".zshenv"), "skip_global_compinit=1\n").unwrap();
     let mut client = sandbox.connect("laptop");
     let list = "fc -ln 1 | tr a-z A-Z";
 
@@ -204,7 +208,14 @@ fn fish_keeps_a_history_for_each_pane() {
     assert!(read(&file(first.id)).contains("echo from-before"));
     assert_eq!(read(&own), before, "the user's file is left alone");
 
+    // fish dates what it ran to the second, and a shell takes no notice
+    // of what was run in the second it started in.
+    std::thread::sleep(Duration::from_millis(1100));
     let second = shell_pane(&mut client, Some(first.id), ">");
+    assert!(
+        read(&file(second.id)).contains("echo o\"\"ne"),
+        "the new pane has a copy of the history of the pane it was made from"
+    );
     run(&mut client, second.id, "echo t\"\"wo", "two");
     let shown = listed(&mut client, second.id, list, "ECHO T\"\"WO");
     assert!(shown.contains("ECHO O\"\"NE"), "{shown}");
