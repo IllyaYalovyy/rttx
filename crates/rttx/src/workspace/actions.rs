@@ -123,7 +123,7 @@ impl Workspace {
             Action::FontLarger => self.set_font_size(self.settings.font_size + 1.0),
             Action::FontSmaller => self.set_font_size(self.settings.font_size - 1.0),
             Action::FontReset => self.set_font_size(Settings::default().font_size),
-            Action::ToggleTabs => self.show_tabs = !self.show_tabs,
+            Action::ToggleTabs => self.toggle_tabs(),
             Action::ToggleTools => self.toggle_tools(Tools::Library),
             Action::ConnectHost | Action::AttachExisting => self.toggle_tools(Tools::Hosts),
             Action::Preferences => self.toggle_tools(Tools::Settings),
@@ -216,13 +216,6 @@ impl Workspace {
     }
 
     /// Closes a tab with its panes.
-    fn close_tab(&mut self, tab: TabId) {
-        if let Some(tab) = self.session.tab(tab) {
-            let panes = tab.layout.panes();
-            self.close(panes);
-        }
-    }
-
     fn send_to_focused(&mut self, input: Input) {
         if let Some(pane) = self.focused().cloned() {
             self.send(&pane, input);

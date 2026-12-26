@@ -78,6 +78,10 @@ test:
     cargo nextest run --workspace --locked
     cargo test --workspace --doc --locked
 
+# Draw the pictures the screen tests compare with anew, after a change that is meant to be seen.
+screens:
+    RTTX_SCREENS=update cargo nextest run --package rttx screens::
+
 # Test coverage, as a summary and an HTML report in target/llvm-cov/html.
 coverage:
     cargo llvm-cov nextest --workspace --locked --html

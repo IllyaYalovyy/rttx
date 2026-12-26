@@ -26,9 +26,14 @@ settings, sessions and servers start fresh.
 - **One client per pane.** Every client of a host sees all of its panes and
   can take any of them over; the layout belongs to the client alone.
 - **libcosmic instead of GTK.** On small windows a tab shows one pane at a
-  time instead of squeezing all of them, tabs sit in the header bar, and
-  the library, hosts and preferences are in a drawer that covers the panes
-  only while it is open.
+  time instead of squeezing all of them, the list of tabs at the left
+  shrinks to numbers and icons, and the library, hosts and preferences lie
+  over the panes only while they are open.
+- **Tabs say what goes on in them.** Next to its name a tab shows its
+  host, its directory, how the host's link stands, and whether a program
+  in it is writing, has written something unread, or rang.
+- **Sizes that stay.** A pane keeps its size while no client shows it, and
+  the window opens as large as it was.
 
 ### Not there yet
 

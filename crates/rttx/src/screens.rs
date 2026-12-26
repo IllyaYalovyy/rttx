@@ -1,0 +1,406 @@
+//! The whole window, drawn without a screen and compared with the pictures
+//! kept in `tests/screens`: where things are, how large, and in what
+//! colours. `just screens` draws the pictures anew after a change that is
+//! meant to be seen.
+
+use cosmic::app::cosmic::Cosmic;
+use cosmic::iced::{Point, Size, mouse, window};
+use cosmic::{Action, Theme};
+use rttx_client::{Identity, LinkEvent};
+use rttx_model::colors::nightfall;
+use rttx_model::hosts::{HostKey, HostKind, Hosts};
+use rttx_model::keymap::Action as Shortcut;
+use rttx_model::layout::{Axis, PaneRef};
+use rttx_model::library::Library;
+use rttx_model::session::Session;
+use rttx_model::settings::Settings;
+use rttx_model::store::Paths;
+use rttx_proto::message::{Event, PaneInfo};
+use rttx_proto::screen::Frame;
+use rttx_term::{Emulator, Options};
+use uuid::Uuid;
+
+use crate::app::{App, Flags, Message};
+use crate::testing::{Picture, Stage, only_test_fonts};
+use crate::workspace::tests::{connect, info, serve};
+use crate::workspace::{Tools, Workspace};
+
+/// A window with made-up hosts behind it.
+struct Scene {
+    window: Cosmic<App>,
+    id: window::Id,
+    size: Size,
+    pointer: mouse::Cursor,
+    /// Counts the frames sent to panes.
+    frames: u64,
+    /// The host the scenes have besides this computer.
+    build: HostKey,
+    _runtime: tokio::runtime::Runtime,
+    _files: tempfile::TempDir,
+}
+
+impl Scene {
+    /// A window of the given size on a first start: this computer and a
+    /// host called `build`, both connected, and one tab.
+    fn new(width: f32, height: f32) -> Self {
+        only_test_fonts();
+        let mut hosts = Hosts::default();
+        let build = hosts.add(
+            "build",
+            HostKind::Ssh {
+                destination: "ci@build.example".to_owned(),
+                port: None,
+                identity_file: None,
+                jump: None,
+            },
+        );
+        let mut workspace = Workspace::new(
+            Settings::default(),
+            hosts,
+            Library::default(),
+            Session::default(),
+            nightfall(),
+        );
+        workspace.set_user(Some("/home/me".to_owned()), Some("me".to_owned()));
+        connect(&mut workspace, &HostKey::local(), &[]);
+        workspace.connect(&build);
+        connect(&mut workspace, &build, &[]);
+        serve(&mut workspace);
+        workspace.take_effects();
+
+        let files = tempfile::tempdir().expect("a directory for the scene");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let flags = Flags {
+            workspace,
+            paths: Paths {
+                config: files.path().join("config"),
+                state: files.path().join("state"),
+                runtime: files.path().join("run"),
+            },
+            identity: Identity {
+                name: "desk".to_owned(),
+                id: Uuid::nil(),
+            },
+            server: None,
+            runtime: runtime.handle().clone(),
+        };
+        let id = window::Id::unique();
+        let mut core = cosmic::Core::default();
+        core.set_main_window_id(Some(id));
+        // Their icons come from the desktop, which differs between computers.
+        core.window.show_close = false;
+        core.window.show_maximize = false;
+        core.window.show_minimize = false;
+        let mut scene = Self {
+            window: Cosmic::new(App::new(core, flags)),
+            id,
+            size: Size::new(width, height),
+            pointer: mouse::Cursor::Unavailable,
+            frames: 0,
+            build,
+            _runtime: runtime,
+            _files: files,
+        };
+        scene.resize(width, height);
+        scene
+    }
+
+    fn workspace(&mut self) -> &mut Workspace {
+        &mut self.window.app.workspace
+    }
+
+    /// Gives the window a new size.
+    fn resize(&mut self, width: f32, height: f32) {
+        self.size = Size::new(width, height);
+        let resized = cosmic::app::Action::WindowResize(self.id, width, height);
+        drop(self.window.update(Action::Cosmic(resized)));
+        self.tell(Message::Window(self.size));
+        self.settle();
+    }
+
+    /// Something happens, as if a widget had said so.
+    fn tell(&mut self, message: Message) {
+        drop(self.window.update(Action::App(message)));
+    }
+
+    /// The state changes; what it then asks of servers is answered as a
+    /// server would, and the window follows.
+    fn change(&mut self, change: impl FnOnce(&mut Workspace)) {
+        change(self.workspace());
+        serve(self.workspace());
+        drop(self.window.app.settle());
+        self.settle();
+    }
+
+    /// A shortcut is used.
+    fn act(&mut self, shortcut: Shortcut) {
+        self.change(|workspace| workspace.act(shortcut));
+    }
+
+    /// Lays the window out and lets its widgets say how large they are,
+    /// as happens over the first frames of a real window: the room for the
+    /// panes first, then the size of each.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            let said = {
+                let mut stage = Stage::new(self.size, self.window.view(self.id));
+                stage.take()
+            };
+            for action in said {
+                drop(self.window.update(action));
+            }
+        }
+    }
+
+    /// What the host knows about a pane changes.
+    fn describe(&mut self, pane: &PaneRef, change: impl FnOnce(&mut PaneInfo)) {
+        let mut described = self
+            .workspace()
+            .info(pane)
+            .cloned()
+            .unwrap_or_else(|| info(pane.pane));
+        change(&mut described);
+        let event = LinkEvent::Server(Event::PaneChanged(described));
+        self.change(|workspace| workspace.link_event(&pane.host, event));
+    }
+
+    /// A program writes to a pane: the bytes go through a real terminal of
+    /// the pane's size, and what it shows is sent as a server would.
+    fn print(&mut self, pane: &PaneRef, written: &str) {
+        self.settle();
+        let size = self
+            .workspace()
+            .wanted(pane)
+            .expect("a pane the window has laid out");
+        let mut terminal = Emulator::new(size, Options::default());
+        terminal.advance(written.replace('\n', "\r\n").as_bytes());
+        self.frames += 1;
+        let mut update = Frame::diff(None, &terminal.frame(), self.frames);
+        update.reset = true;
+        let event = Event::Frame {
+            pane: pane.pane,
+            update,
+        };
+        self.change(|workspace| workspace.link_event(&pane.host, LinkEvent::Server(event)));
+    }
+
+    /// Puts the pointer somewhere.
+    fn point_at(&mut self, x: f32, y: f32) {
+        self.pointer = mouse::Cursor::Available(Point::new(x, y));
+    }
+
+    /// What the window shows, on a screen with `scale` pixels to the point.
+    fn picture(&mut self, scale: f32) -> Picture {
+        self.settle();
+        let mut stage = Stage::new(self.size, self.window.view(self.id));
+        if let mouse::Cursor::Available(at) = self.pointer {
+            stage.point_at(at.x, at.y);
+        }
+        stage.picture(&Theme::dark(), scale)
+    }
+}
+
+/// A shell session as a terminal sees it.
+const SHELL: &str = "\x1b[32mme@desk\x1b[0m:\x1b[34m~/src/rttx\x1b[0m$ just test\n\
+    \x1b[1mcargo nextest run --workspace\x1b[0m\n\
+    \x1b[32m    Finished\x1b[0m `test` profile in 0.31s\n\
+    \x1b[32m        PASS\x1b[0m [   0.012s] rttx-proto codec::tests::round_trip\n\
+    \x1b[31m        FAIL\x1b[0m [   0.150s] rttx-term emulator::tests::wide \x1b[7m cells \x1b[0m\n\
+    \x1b[32mme@desk\x1b[0m:\x1b[34m~/src/rttx\x1b[0m$ ";
+
+/// A build running on another host.
+const BUILD: &str = "\x1b[32mci@build\x1b[0m:\x1b[34m/srv/ci\x1b[0m$ make -j8\n\
+    cc -O2 -c src/a.c\ncc -O2 -c src/b.c\ncc -O2 -c src/c.c\n\
+    \x1b[33mwarning\x1b[0m: unused variable 'n'\nld -o out/app\n";
+
+/// A screen full of a program that draws to every edge.
+fn full_screen(size: rttx_proto::screen::Size) -> String {
+    use std::fmt::Write as _;
+    let (columns, rows) = (usize::from(size.cols), usize::from(size.rows));
+    let mut screen = String::from("\x1b[?1049h\x1b[H");
+    for row in 0..rows {
+        let edge = row == 0 || row + 1 == rows;
+        let line = if edge {
+            "#".repeat(columns)
+        } else {
+            format!("#{}#", " ".repeat(columns.saturating_sub(2)))
+        };
+        let _ = write!(screen, "\x1b[{};1H\x1b[44m{line}\x1b[0m", row + 1);
+    }
+    screen
+}
+
+impl Scene {
+    /// A pane showing a shell in a directory.
+    fn shell(&mut self, pane: &PaneRef, written: &str, cwd: &str) {
+        self.describe(pane, |info| {
+            info.cwd = Some(cwd.to_owned());
+            info.title = "bash".to_owned();
+        });
+        self.print(pane, written);
+    }
+
+    /// The pane that has the keyboard.
+    fn focused(&mut self) -> PaneRef {
+        self.workspace().focused().cloned().expect("a focused pane")
+    }
+
+    /// A window with three tabs: one behind with output nobody has read,
+    /// one behind with a program at work on another host, and in front
+    /// one with a pane here next to two on the other host.
+    fn busy(width: f32, height: f32) -> Self {
+        let mut scene = Self::new(width, height);
+        let build = scene.build.clone();
+        let first = scene.focused();
+        scene.change(|workspace| workspace.new_tab(&build));
+        let remote = scene.focused();
+        scene.change(|workspace| workspace.new_tab(&HostKey::local()));
+        let local = scene.focused();
+        scene.change(|workspace| workspace.split(Axis::Horizontal, Some(&build)));
+        let right = scene.focused();
+        scene.change(|workspace| workspace.split(Axis::Vertical, Some(&build)));
+        let below = scene.focused();
+        let names = ["notes", "release build", "rttx"];
+        scene.change(|workspace| {
+            for (tab, name) in workspace.session.tabs.iter_mut().zip(names) {
+                tab.name = name.to_owned();
+            }
+        });
+        scene.fill(&first, &remote, &local, &right, &below);
+        scene
+    }
+
+    /// Fills the panes of [`Scene::busy`] at the sizes the window gives
+    /// them now.
+    fn fill(
+        &mut self,
+        first: &PaneRef,
+        remote: &PaneRef,
+        local: &PaneRef,
+        right: &PaneRef,
+        below: &PaneRef,
+    ) {
+        self.shell(local, SHELL, "/home/me/src/rttx");
+        self.shell(right, BUILD, "/home/ci/work");
+        self.describe(below, |info| {
+            info.title = "htop".to_owned();
+            info.cwd = Some("/home/ci".to_owned());
+        });
+        let size = self.workspace().wanted(below).expect("a size");
+        self.print(below, &full_screen(size));
+
+        // Behind the tab in front, the first tab gets output and the
+        // program of the second keeps writing.
+        self.describe(first, |info| info.cwd = Some("/home/me/notes".to_owned()));
+        self.describe(remote, |info| {
+            info.cwd = Some("/srv/ci".to_owned());
+            info.busy = true;
+        });
+        let shown = self.workspace().pane(first).expect("a pane").frame.clone();
+        let mut terminal = Emulator::new(shown.size, Options::default());
+        terminal.advance(b"a line nobody has read yet");
+        self.frames += 1;
+        let written = Event::Frame {
+            pane: first.pane,
+            update: Frame::diff(Some(&shown), &terminal.frame(), self.frames),
+        };
+        self.change(|workspace| workspace.link_event(&first.host, LinkEvent::Server(written)));
+    }
+}
+
+#[test]
+fn a_first_window() {
+    let mut scene = Scene::new(900.0, 560.0);
+    let pane = scene.focused();
+    scene.shell(&pane, SHELL, "/home/me/src/rttx");
+    scene.picture(1.0).expect("first-window");
+}
+
+#[test]
+fn tabs_of_several_hosts_with_what_goes_on_in_them() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    scene.picture(1.0).expect("tabs");
+}
+
+#[test]
+fn the_same_window_on_denser_screens() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let dense = scene.picture(1.5);
+    // Where a program fills its pane with a colour, rows meet without a
+    // seam although their edges are not on whole pixels of such a screen.
+    let filled: Vec<_> = (630..900).map(|y| dense.at(1350, y)).collect();
+    assert!(
+        filled.iter().all(|color| *color == filled[0]),
+        "the rows of a filled pane do not meet: {filled:?}"
+    );
+    dense.expect("tabs-dense");
+    scene.picture(2.0).expect("tabs-twice");
+}
+
+#[test]
+fn a_small_window_shows_one_pane_and_the_tabs_without_names() {
+    let mut scene = Scene::busy(520.0, 420.0);
+    scene.picture(1.0).expect("small");
+    // The name of a tab shows next to its row while the pointer is on it.
+    scene.point_at(30.0, 120.0);
+    scene.picture(1.0).expect("small-hint");
+}
+
+#[test]
+fn words_about_a_button_show_next_to_it() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    // The button that closes the pane at the top right.
+    scene.point_at(1077.0, 65.0);
+    scene.picture(1.0).expect("hint-pane");
+    // The button for a new tab, in the header.
+    scene.point_at(60.0, 24.0);
+    scene.picture(1.0).expect("hint-header");
+}
+
+#[test]
+fn the_tools_open_over_the_panes() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    scene.change(|workspace| workspace.toggle_tools(Tools::Hosts));
+    scene.picture(1.0).expect("tools-hosts");
+    // In a small window they take all of it.
+    scene.resize(400.0, 520.0);
+    scene.picture(1.0).expect("tools-small");
+}
+
+#[test]
+fn a_question_is_asked_in_front_of_everything() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let pane = scene.focused();
+    scene.describe(&pane, |info| info.command = Some("htop".to_owned()));
+    scene.change(|workspace| workspace.close(vec![pane]));
+    scene.picture(1.0).expect("question");
+}
+
+#[test]
+fn the_search_bar_is_under_the_panes_and_the_tabs_can_be_hidden() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    scene.act(Shortcut::Search);
+    scene.act(Shortcut::ToggleTabs);
+    scene.picture(1.0).expect("search-without-tabs");
+}
+
+#[test]
+fn a_window_without_tabs_is_not_see_through() {
+    let mut scene = Scene::new(700.0, 420.0);
+    let pane = scene.focused();
+    scene.change(|workspace| {
+        let gone = Event::PaneRemoved(pane.pane);
+        workspace.link_event(&pane.host, LinkEvent::Server(gone));
+    });
+    let picture = scene.picture(1.0);
+    let nothing = [255, 0, 255];
+    let bare: Vec<_> = (40..400)
+        .step_by(40)
+        .flat_map(|y| (20..680).step_by(60).map(move |x| (x, y)))
+        .filter(|(x, y)| picture.at(*x, *y) == nothing)
+        .collect();
+    assert_eq!(bare, Vec::new(), "the desktop shows through the window");
+    picture.expect("no-tabs");
+}

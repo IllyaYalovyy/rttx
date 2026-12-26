@@ -10,8 +10,11 @@
 mod actions;
 mod hosts;
 mod panes;
+mod tabs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+pub(crate) use tabs::{Activity, Health, TabSummary};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -169,6 +172,9 @@ pub(crate) struct Pane {
     /// A frame update that was shown to nobody yet: confirming it is held
     /// back so that the server does not send more for a pane out of sight.
     unconfirmed: Option<u64>,
+    /// It wrote something, or rang, while its tab was not in front.
+    unread: bool,
+    alerted: bool,
     /// The size its place in the window gives it.
     wanted: Option<Size>,
     /// The size the server was told.
@@ -281,8 +287,6 @@ pub(crate) struct Workspace {
     pub(crate) tools: Option<Tools>,
     /// The search bar, when open.
     pub(crate) search: Option<SearchBar>,
-    /// Whether the tab bar is shown.
-    pub(crate) show_tabs: bool,
     /// The latest thing that went wrong, for the user to read.
     pub(crate) notice: Option<String>,
     keymap: Keymap,
@@ -295,6 +299,10 @@ pub(crate) struct Workspace {
     area: Rect,
     /// The size of a character cell, in pixels.
     cell: (f32, f32),
+    /// The user's home directory and name here, for showing directories
+    /// the short way.
+    home: Option<String>,
+    user: Option<String>,
     /// A first tab is still to be opened once the default host is there.
     first_tab_due: bool,
     effects: Vec<Effect>,
@@ -328,6 +336,8 @@ impl Workspace {
         let notice = problems.first().map(ToString::to_string);
         let mut workspace = Self {
             first_tab_due: session.tabs.is_empty(),
+            home: None,
+            user: None,
             settings,
             hosts,
             library,
@@ -335,7 +345,6 @@ impl Workspace {
             dialog: None,
             tools: None,
             search: None,
-            show_tabs: true,
             notice,
             keymap,
             scheme,
@@ -397,6 +406,18 @@ impl Workspace {
         self.cell = cell;
     }
 
+    /// Says who uses this computer and where their files are.
+    pub(crate) fn set_user(&mut self, home: Option<String>, user: Option<String>) {
+        self.home = home;
+        self.user = user;
+    }
+
+    /// The size the window gives a pane, once it has laid it out.
+    #[cfg(test)]
+    pub(crate) fn wanted(&self, pane: &PaneRef) -> Option<Size> {
+        self.panes.get(pane)?.wanted
+    }
+
     /// The room the panes of a tab share.
     pub(crate) const fn area(&self) -> Rect {
         self.area
@@ -456,16 +477,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Whether a tab has a pane that asks for attention.
-    pub(crate) fn wants_attention(&self, tab: TabId) -> bool {
-        self.session.tab(tab).is_some_and(|tab| {
-            tab.layout
-                .panes()
-                .iter()
-                .any(|pane| self.info(pane).is_some_and(|info| info.attention))
-        })
-    }
-
     fn save(&mut self, stored: Stored) {
         if !self.effects.contains(&Effect::Save(stored)) {
             self.effects.push(Effect::Save(stored));
@@ -484,6 +495,8 @@ impl Pane {
             revision: 0,
             attachment: Attachment::Waiting,
             unconfirmed: None,
+            unread: false,
+            alerted: false,
             wanted: None,
             told: None,
         }

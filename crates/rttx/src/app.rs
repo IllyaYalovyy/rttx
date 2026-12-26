@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use cosmic::app::{Core, Task};
 use cosmic::iced::futures::{StreamExt, stream};
 use cosmic::iced::{self, Event, Size, Subscription, clipboard, event, keyboard, window};
-use cosmic::widget::{self, ContextDrawer};
+use cosmic::widget;
 use cosmic::{Application, ApplicationExt, Element};
 use rttx_client::{Identity, Link, LinkError, LinkEvent, State, Target};
 use rttx_model::colors::{self, Scheme};
@@ -28,6 +28,8 @@ use crate::text::{Shaped, Typeface};
 use crate::workspace::{Effect, Placement, Purpose, Stored, Stray, Tools, Workspace};
 
 /// Schemes of links that are handed to the desktop to open.
+/// The size of a window that was never used before.
+pub(crate) const DEFAULT_WINDOW: Size = Size::new(1100.0, 720.0);
 const OPENED: [&str; 4] = ["https://", "http://", "ftp://", "mailto:"];
 
 /// What the application starts with.
@@ -121,6 +123,10 @@ pub(crate) enum Message {
     Act(Action),
     /// Show a tab.
     Activate(TabId),
+    /// Close a tab with its panes.
+    CloseTab(TabId),
+    /// The window has a new size.
+    Window(Size),
     /// Give a pane the keyboard.
     Focus(PaneRef),
     /// Take a pane from the client that has it.
@@ -222,6 +228,8 @@ pub(crate) struct App {
     pub(crate) blank: Shaped,
     pub(crate) forms: Forms,
     pub(crate) schemes: Vec<String>,
+    /// The size of the window.
+    pub(crate) window: Size,
     fullscreen: bool,
     title: String,
 }
@@ -253,27 +261,25 @@ fn typeface_for(settings: &Settings) -> Typeface {
     Typeface::new(&settings.font_family, settings.font_size * 4.0 / 3.0)
 }
 
-impl Application for App {
-    type Executor = cosmic::executor::Default;
-    type Flags = Flags;
-    type Message = Message;
-
-    const APP_ID: &'static str = "io.github.IllyaYalovyy.rttx";
-
-    fn core(&self) -> &Core {
-        &self.core
-    }
-
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
-    }
-
-    fn init(mut core: Core, flags: Flags) -> (Self, Task<Message>) {
+impl App {
+    /// The application as it is before anything happened. Nothing is
+    /// started: [`App::settle`] does what the state asks for.
+    pub(crate) fn new(mut core: Core, flags: Flags) -> Self {
         // Every key belongs to the panes unless something else has it.
         core.set_keyboard_nav(false);
+        // Panes go to the edges of the window.
+        core.window.content_container = false;
+        let window = flags
+            .workspace
+            .session
+            .window
+            .map_or(DEFAULT_WINDOW, |(width, height)| {
+                #[expect(clippy::cast_precision_loss, reason = "window sizes are small")]
+                Size::new(width as f32, height as f32)
+            });
         let typeface = typeface_for(&flags.workspace.settings);
         let scrollback = flags.workspace.settings.scrollback_lines.to_string();
-        let mut app = Self {
+        Self {
             core,
             workspace: flags.workspace,
             paths: flags.paths,
@@ -293,16 +299,49 @@ impl Application for App {
                 .into_iter()
                 .map(|scheme| scheme.name)
                 .collect(),
+            window,
             fullscreen: false,
             title: String::new(),
-        };
+        }
+    }
+
+    /// Takes in the size of the window.
+    fn resized(&mut self, size: Size) {
+        self.window = size;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "window sizes are small and positive"
+        )]
+        self.workspace
+            .window_resized(size.width.round() as u32, size.height.round() as u32);
+    }
+}
+
+impl Application for App {
+    type Executor = cosmic::executor::Default;
+    type Flags = Flags;
+    type Message = Message;
+
+    const APP_ID: &'static str = "io.github.IllyaYalovyy.rttx";
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(core: Core, flags: Flags) -> (Self, Task<Message>) {
+        let mut app = Self::new(core, flags);
         let appearance = app.restyle();
         let settled = app.settle();
         (app, Task::batch([appearance, settled]))
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
-        self.tabs()
+        Self::header_start_buttons()
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
@@ -318,13 +357,6 @@ impl Application for App {
             .dialog
             .as_ref()
             .map(|dialog| self.dialog_view(dialog))
-    }
-
-    fn context_drawer(&self) -> ContextDrawer<'_, Message> {
-        match self.workspace.tools {
-            Some(page) => self.tools(page),
-            None => widget::context_drawer_disabled(),
-        }
     }
 
     fn on_escape(&mut self) -> Task<Message> {
@@ -368,6 +400,10 @@ impl Application for App {
                 )
                 .map(Message::Key)
             }
+            (
+                Event::Window(window::Event::Resized(size) | window::Event::Opened { size, .. }),
+                _,
+            ) => Some(Message::Window(size)),
             _ => None,
         })
     }
@@ -407,6 +443,8 @@ impl Application for App {
             Message::Pasted(pane, text) => self.workspace.paste(&pane, text.unwrap_or_default()),
             Message::Act(action) => self.workspace.act(action),
             Message::Activate(tab) => self.workspace.activate(tab),
+            Message::CloseTab(tab) => self.workspace.close_tab(tab),
+            Message::Window(size) => self.resized(size),
             Message::Focus(pane) => self.workspace.focus(&pane),
             Message::TakeOver(pane) => self.workspace.take_over(&pane),
             Message::Respawn(pane) => self.workspace.respawn(&pane),
@@ -590,7 +628,7 @@ impl App {
 
     /// Does what the workspace asks for, and brings what is shown up to
     /// date with it.
-    fn settle(&mut self) -> Task<Message> {
+    pub(crate) fn settle(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         loop {
             let effects = self.workspace.take_effects();
@@ -601,7 +639,6 @@ impl App {
                 tasks.push(self.carry_out(effect));
             }
         }
-        self.set_show_context(self.workspace.tools.is_some());
         self.reshape();
 
         let title = self

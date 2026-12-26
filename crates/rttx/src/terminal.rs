@@ -168,6 +168,25 @@ impl<'a, Message> Terminal<'a, Message> {
         }
     }
 
+    /// The same on whole pixels of a screen that has `scale` of them to
+    /// the point. Neighbouring cells share the edge between them, so that
+    /// backgrounds meet without a seam whatever the scale.
+    fn pixels(&self, bounds: Rectangle, scale: f32, row: u16, start: u16, end: u16) -> Rectangle {
+        let snap = |value: f32| (value * scale).round() / scale;
+        let across = |column: u16| {
+            snap(f32::from(column).mul_add(self.typeface.cell_width, bounds.x + PADDING))
+        };
+        let down =
+            |row: u16| snap(f32::from(row).mul_add(self.typeface.cell_height, bounds.y + PADDING));
+        let (left, top) = (across(start), down(row));
+        Rectangle {
+            x: left,
+            y: top,
+            width: across(end) - left,
+            height: down(row.saturating_add(1)) - top,
+        }
+    }
+
     fn reports_mouse(&self) -> bool {
         self.frame.modes.contains(Modes::MOUSE_REPORT)
     }
@@ -358,19 +377,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Terminal<'_, Message> {
         _tree: &Tree,
         renderer: &mut Renderer,
         _theme: &Theme,
-        _style: &renderer::Style,
+        style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        #[expect(clippy::cast_possible_truncation, reason = "a scale is a small number")]
+        let scale = (style.scale_factor as f32).max(0.25);
         fill(renderer, bounds, color(self.colors.background()));
         // In a layer of its own, so that nothing is drawn outside the pane.
         renderer.with_layer(bounds, |renderer| {
-            self.draw_cells(renderer, bounds);
+            self.draw_cells(renderer, bounds, scale);
             self.draw_scroll_mark(renderer, bounds);
         });
-        self.draw_cursor(renderer, bounds);
+        self.draw_cursor(renderer, bounds, scale);
     }
 }
 
@@ -504,12 +525,12 @@ impl<Message> Terminal<'_, Message> {
         Pressed::Clicks(clicks)
     }
 
-    fn draw_cells(&self, renderer: &mut Renderer, bounds: Rectangle) {
+    fn draw_cells(&self, renderer: &mut Renderer, bounds: Rectangle, scale: f32) {
         let highlight = |renderer: &mut Renderer, spans: &[Span], rgb: Rgb| {
             for span in spans {
                 fill(
                     renderer,
-                    self.rectangle(bounds, span.row, span.start, span.end),
+                    self.pixels(bounds, scale, span.row, span.start, span.end),
                     color(rgb),
                 );
             }
@@ -521,7 +542,7 @@ impl<Message> Terminal<'_, Message> {
             for run in &line.runs {
                 let end = column.saturating_add(run.columns());
                 let paint = paint(&run.style, &self.colors);
-                let cells = self.rectangle(bounds, row, column, end);
+                let cells = self.pixels(bounds, scale, row, column, end);
                 if let Some(background) = paint.background {
                     fill(renderer, cells, color(background));
                 }
@@ -557,7 +578,7 @@ impl<Message> Terminal<'_, Message> {
 
         for (row, segments) in (0_u16..).zip(self.shaped.rows()) {
             for segment in segments.iter() {
-                let cell = self.rectangle(bounds, row, segment.column, segment.column);
+                let cell = self.pixels(bounds, scale, row, segment.column, segment.column);
                 renderer.fill_raw(Raw {
                     buffer: Arc::downgrade(&segment.buffer),
                     position: cell.position(),
@@ -641,7 +662,7 @@ impl<Message> Terminal<'_, Message> {
         );
     }
 
-    fn draw_cursor(&self, renderer: &mut Renderer, bounds: Rectangle) {
+    fn draw_cursor(&self, renderer: &mut Renderer, bounds: Rectangle, scale: f32) {
         let cursor = self.frame.cursor;
         if cursor.shape == CursorShape::Hidden || self.frame.offset != 0 {
             return;
@@ -655,7 +676,7 @@ impl<Message> Terminal<'_, Message> {
                     .find(|cell| (cell.col..cell.col + u16::from(cell.width)).contains(&cursor.col))
             })
             .map_or(1, |cell| u16::from(cell.width));
-        let cell = self.rectangle(bounds, cursor.row, cursor.col, cursor.col + wide);
+        let cell = self.pixels(bounds, scale, cursor.row, cursor.col, cursor.col + wide);
         let tint = color(self.colors.cursor());
         let stroke = (self.typeface.cell_width / 4.0).round().clamp(1.0, 3.0);
 

@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::*;
 
-fn local() -> HostKey {
+pub(crate) fn local() -> HostKey {
     HostKey::local()
 }
 
@@ -39,7 +39,7 @@ fn fresh() -> Workspace {
     workspace
 }
 
-fn info(id: PaneId) -> PaneInfo {
+pub(crate) fn info(id: PaneId) -> PaneInfo {
     PaneInfo {
         id,
         name: None,
@@ -51,10 +51,11 @@ fn info(id: PaneId) -> PaneInfo {
         holder: None,
         created_ms: 0,
         attention: false,
+        busy: false,
     }
 }
 
-fn hello() -> Hello {
+pub(crate) fn hello() -> Hello {
     Hello {
         magic: rttx_proto::MAGIC,
         protocol: rttx_proto::PROTOCOL_VERSION,
@@ -65,7 +66,7 @@ fn hello() -> Hello {
 }
 
 /// The host's link comes up and the host lists `panes`.
-fn connect(workspace: &mut Workspace, host: &HostKey, panes: &[PaneId]) {
+pub(crate) fn connect(workspace: &mut Workspace, host: &HostKey, panes: &[PaneId]) {
     workspace.link_event(host, LinkEvent::State(State::Online(hello())));
     let listed = panes.iter().map(|id| info(*id)).collect();
     workspace.answer(host, Purpose::List, Ok(Response::Panes(listed)));
@@ -95,7 +96,7 @@ fn inputs(effects: &[Effect]) -> Vec<(PaneRef, Input)> {
 
 /// Answers the pending requests to create and attach panes the way a
 /// server would, and returns the panes that were created.
-fn serve(workspace: &mut Workspace) -> Vec<PaneRef> {
+pub(crate) fn serve(workspace: &mut Workspace) -> Vec<PaneRef> {
     let mut created = Vec::new();
     loop {
         let effects = workspace.take_effects();
@@ -732,8 +733,114 @@ fn the_server_learns_a_panes_size_once_it_is_known_and_when_it_changes() {
     connect(&mut workspace, &local(), &[pane.pane]);
     let asked = requests(&workspace.take_effects());
     assert!(
-        matches!(asked.last(), Some((_, Request::Attach { size, .. })) if *size == Size::new(100, 30))
+        matches!(asked.last(), Some((_, Request::Attach { size, .. })) if *size == Some(Size::new(100, 30)))
     );
+}
+
+#[test]
+fn a_pane_the_window_has_not_placed_yet_is_attached_at_the_size_it_has() {
+    // A window that starts again knows its tabs, not yet how large it
+    // shows their panes: the server must not be told a guess.
+    let (workspace, pane) = with_one_pane();
+    let mut restarted = Workspace::new(
+        Settings::default(),
+        Hosts::default(),
+        Library::default(),
+        workspace.session,
+        nightfall(),
+    );
+    connect(&mut restarted, &local(), &[pane.pane]);
+    let asked = requests(&restarted.take_effects());
+    let sizes: Vec<_> = asked
+        .iter()
+        .filter_map(|(_, request)| match request {
+            Request::Attach { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes, [None]);
+    restarted.answer(
+        &local(),
+        Purpose::Attach(pane.pane),
+        Ok(Response::Pane(info(pane.pane))),
+    );
+
+    // Once the window has laid the pane out, the server learns its size.
+    restarted.resized(&pane, Size::new(132, 43));
+    assert_eq!(
+        inputs(&restarted.take_effects()),
+        [(pane.clone(), Input::Resize(Size::new(132, 43)))]
+    );
+}
+
+#[test]
+fn the_list_of_tabs_says_where_each_tab_is_and_what_goes_on_in_it() {
+    let (mut workspace, first) = with_one_pane();
+    workspace.set_user(Some("/home/me".to_owned()), Some("me".to_owned()));
+    workspace.act(Action::NewTab);
+    let second = serve(&mut workspace).pop().unwrap();
+    workspace.take_effects();
+    let changed = |workspace: &mut Workspace, pane: &PaneRef, change: fn(&mut PaneInfo)| {
+        let mut changed = info(pane.pane);
+        change(&mut changed);
+        workspace.link_event(&local(), LinkEvent::Server(Event::PaneChanged(changed)));
+    };
+    changed(&mut workspace, &first, |info| {
+        info.cwd = Some("/home/me/src/rttx".to_owned());
+    });
+    changed(&mut workspace, &second, |info| info.cwd = None);
+
+    let rows = workspace.tab_summaries();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0].place.as_str(), rows[0].active, rows[0].remote),
+        ("~/src/rttx", false, false)
+    );
+    assert_eq!((rows[1].place.as_str(), rows[1].active), ("", true));
+    assert_eq!(rows[0].health, Health::Connected);
+    assert_eq!(rows[0].activity, Activity::Quiet);
+
+    // A program in the tab behind writes: it is at work.
+    changed(&mut workspace, &first, |info| info.busy = true);
+    show_frame(&mut workspace, &first, "building", 2);
+    assert_eq!(workspace.tab_summaries()[0].activity, Activity::Working);
+    // It stops: what it wrote is still to be read.
+    changed(&mut workspace, &first, |info| info.busy = false);
+    assert_eq!(workspace.tab_summaries()[0].activity, Activity::Unread);
+    // A bell is more pressing than both.
+    workspace.link_event(&local(), LinkEvent::Server(Event::Bell(first.pane)));
+    assert_eq!(workspace.tab_summaries()[0].activity, Activity::Alert);
+
+    // Looking at the tab settles it.
+    workspace.act(Action::PreviousTab);
+    let rows = workspace.tab_summaries();
+    assert_eq!((rows[0].activity, rows[0].active), (Activity::Quiet, true));
+
+    // What is written in the tab in front is read as it comes.
+    show_frame(&mut workspace, &first, "more", 3);
+    assert_eq!(workspace.tab_summaries()[0].activity, Activity::Quiet);
+
+    // A host that is gone shows on its tabs.
+    let gone = State::Offline {
+        reason: "gone".to_owned(),
+        retry: Some(std::time::Duration::from_secs(5)),
+    };
+    workspace.link_event(&local(), LinkEvent::State(gone));
+    assert_eq!(workspace.tab_summaries()[0].health, Health::Away);
+}
+
+#[test]
+fn hiding_the_list_of_tabs_and_the_size_of_the_window_are_remembered() {
+    let (mut workspace, _) = with_one_pane();
+    workspace.take_effects();
+    workspace.act(Action::ToggleTabs);
+    assert!(workspace.session.tabs_hidden);
+    assert_eq!(workspace.take_effects(), [Effect::Save(Stored::Session)]);
+
+    workspace.window_resized(1280, 800);
+    workspace.window_resized(1280, 800);
+    assert_eq!(workspace.session.window, Some((1280, 800)));
+    assert_eq!(workspace.take_effects(), [Effect::Save(Stored::Session)]);
 }
 
 #[test]

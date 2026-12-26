@@ -28,10 +28,21 @@ settings.
 - **One client per pane.** Several computers can use the same host. Each
   sees all of its panes; taking one over takes it from the other client,
   which is told so. Layouts are not shared.
+- **Tabs at the left.** Every tab shows its number, whether it is on this
+  computer or another and how that host's link stands, its name, and where
+  its focused pane is: the host and the directory. A mark at its edge
+  tells what goes on in it: a program is writing, something was written
+  that you have not seen, or a pane rang its bell.
 - **Small screens.** When the panes of a tab would get smaller than a
   minimum, the tab shows one of them at a time, with keys and buttons to
-  step through. Tabs are in the header bar; the library, the hosts and the
-  preferences are in a drawer.
+  step through. In a narrow window the list of tabs keeps numbers, icons
+  and marks and drops the names; it can be hidden altogether. The library,
+  the hosts and the preferences lie over the panes while they are open, so
+  that opening them resizes nothing.
+- **Sizes that stay.** A pane keeps its size while no window shows it, and
+  a window that starts again opens as large as it was: programs are not
+  resized, and their output not rewrapped, for a disconnection or a
+  restart.
 - **A library.** Places to go to, and commands to run or insert, with
   `{{placeholders}}`, tags that tie them to hosts, and a leader key
   (`Ctrl+;`) followed by a shortcut of your choice.
@@ -45,6 +56,8 @@ settings.
 To run: Linux on x86_64 with Wayland or X11, graphics drivers for Vulkan or
 OpenGL (Mesa has both), `libxkbcommon` and a monospace font. Any current
 desktop has all of that. Remote hosts are reached with the system's `ssh`.
+The toolkit draws a few icons of its own widgets from the COSMIC icon
+theme; where that is not installed, Adwaita, Breeze, Yaru or Papirus serve.
 
 To build: a C compiler, `git`, `pkg-config`, the headers of `libxkbcommon`,
 [just] and [rustup]. The first build needs the network.
@@ -132,9 +145,10 @@ no Rust target, so the build fetches the pinned toolchain.
 
 ## First steps
 
-- The `+` in the header bar opens a tab; the button next to it opens the
-  drawer with the library, the hosts, the preferences and the shortcuts.
-- A host is added in the drawer under Hosts by its `ssh` destination,
+- In the header bar, the first button shows or hides the list of tabs
+  and `+` opens a tab; the button at the other end opens the tools: the
+  library, the hosts, the preferences and the shortcuts.
+- A host is added in the tools under Hosts by its `ssh` destination,
   `user@host` or a name from `~/.ssh/config`. It has to accept a key or an
   agent: `ssh -o BatchMode=yes user@host true` must work in a terminal.
   The first connection installs the server there.
@@ -149,7 +163,16 @@ no Rust target, so the build fetches the pinned toolchain.
 just tools     # once: the tools the recipes use
 just ci        # format, lint, spelling, licences, unused dependencies, tests, documentation
 just build     # a debug build, after the quick checks
+just screens   # draw the pictures of the window anew, after a change that is meant to be seen
 ```
+
+The window is tested by drawing it: `crates/rttx/src/screens.rs` builds
+windows with made-up hosts behind them and compares what they show, pixel
+by pixel, with the pictures in `crates/rttx/tests/screens`. Nothing of the
+computer the tests run on gets into a picture: the renderer needs no
+graphics card, the fonts are those in `crates/rttx/tests/fonts`, and the
+icons are the application's own. A picture that differs is left in
+`target/screens` to look at.
 
 ## Files
 

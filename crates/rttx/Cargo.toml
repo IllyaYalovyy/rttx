@@ -44,7 +44,7 @@ and updates itself on remote hosts."""
 # Named and not found from the executable: the Wayland libraries are loaded
 # at run time, and the package is also built where dpkg's tools are missing.
 depends = "libc6, libgcc-s1, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1"
-recommends = "mesa-vulkan-drivers"
+recommends = "mesa-vulkan-drivers, cosmic-icons | adwaita-icon-theme"
 assets = [
   ["target/release/rttx", "usr/bin/", "755"],
   ["../../target/x86_64-unknown-linux-musl/server/rttx-server", "usr/bin/", "755"],
@@ -61,6 +61,9 @@ assets = [
 ignored = ["libcosmic"]
 
 [dev-dependencies]
+png = "0.18"
+rttx-term = { workspace = true }
+tempfile.workspace = true
 pretty_assertions.workspace = true
 
 [lints]

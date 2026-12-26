@@ -1,8 +1,8 @@
 //! The tools: the library, the hosts, the preferences and the shortcuts,
 //! in a drawer that covers the panes only while it is wanted.
 
-use cosmic::iced::{Alignment, Length};
-use cosmic::widget::{self, ContextDrawer, button, icon, settings, text, text_input};
+use cosmic::iced::{Alignment, Background, Border, Color, Length};
+use cosmic::widget::{self, button, settings, text, text_input};
 use cosmic::{Element, theme};
 use rttx_client::State;
 use rttx_model::hosts::{Host, HostKey, HostKind};
@@ -10,7 +10,8 @@ use rttx_model::layout::{Axis, PaneRef};
 use rttx_model::settings::ThemeChoice;
 
 use crate::app::{App, Change, Field, Message};
-use crate::view::{pane_title, state_text};
+use crate::icons::Icon;
+use crate::view::{hint, pane_title, search_input, state_text};
 use crate::workspace::{Placement, Tools};
 
 /// The appearances, in the order of the choice in the preferences.
@@ -46,37 +47,76 @@ fn stepper<'a>(value: f32, step: f32, change: impl Fn(f32) -> Change) -> Element
     widget::row::with_capacity(3)
         .spacing(theme::spacing().space_xxs)
         .align_y(Alignment::Center)
-        .push(
-            button::icon(icon::from_name("list-remove-symbolic"))
-                .on_press(Message::Change(change(value - step))),
-        )
+        .push(button::icon(Icon::Remove.handle()).on_press(Message::Change(change(value - step))))
         .push(text::body(format!("{value}")))
-        .push(
-            button::icon(icon::from_name("list-add-symbolic"))
-                .on_press(Message::Change(change(value + step))),
-        )
+        .push(button::icon(Icon::Add.handle()).on_press(Message::Change(change(value + step))))
         .into()
 }
 
+/// How wide the tools are where the window has the room.
+const TOOLS_WIDTH: f32 = 460.0;
+
 impl App {
-    /// The drawer with a page of the tools.
-    pub(crate) fn tools(&self, page: Tools) -> ContextDrawer<'_, Message> {
-        let pages = PAGES.iter().map(|(other, name)| -> Element<'_, Message> {
+    /// The tools, open on a page. They lie over the right of the window,
+    /// so that opening them resizes no pane.
+    pub(crate) fn tools(&self, page: Tools) -> Element<'_, Message> {
+        let choice = |(other, name): &(Tools, &'static str)| -> Element<'_, Message> {
             let choice = if *other == page {
                 button::suggested(*name)
             } else {
                 button::text(*name)
             };
             choice.on_press(Message::Tools(*other)).into()
+        };
+        let spacing = theme::spacing();
+        // In a window too narrow for all pages in a row, they take two.
+        let in_a_row = if self.window.width < TOOLS_WIDTH {
+            PAGES.len().div_ceil(2)
+        } else {
+            PAGES.len()
+        };
+        let rows = PAGES.chunks(in_a_row).map(|pages| {
+            widget::row::with_children(pages.iter().map(choice))
+                .spacing(spacing.space_xxs)
+                .into()
         });
-        let pages = widget::row::with_children(pages).spacing(theme::spacing().space_xxs);
+        let pages = widget::column::with_children(rows)
+            .spacing(spacing.space_xxs)
+            .width(Length::Fill);
+        let close = button::icon(Icon::Close.handle()).on_press(Message::Dismiss);
+        let header = widget::row::with_capacity(2)
+            .push(pages)
+            .push(close)
+            .align_y(Alignment::Center);
         let content = match page {
             Tools::Library => self.library_page(),
             Tools::Hosts => self.hosts_page(),
             Tools::Settings => self.settings_page(),
             Tools::Shortcuts => self.shortcuts_page(),
         };
-        widget::context_drawer(content, Message::Dismiss).header(pages)
+        let content =
+            widget::scrollable(widget::container(content).padding([0, spacing.space_xs, 0, 0]))
+                .height(Length::Fill);
+        let panel = widget::column::with_capacity(2)
+            .push(header)
+            .push(content)
+            .spacing(spacing.space_s);
+        widget::container(panel)
+            .padding(spacing.space_s)
+            .max_width(TOOLS_WIDTH)
+            .height(Length::Fill)
+            .class(theme::Container::custom(|theme| {
+                let cosmic = theme.cosmic();
+                widget::container::Style {
+                    background: Some(Background::Color(cosmic.primary_container_color().into())),
+                    text_color: Some(cosmic.on_bg_color().into()),
+                    border: Border::default()
+                        .width(1.0)
+                        .color(Color::from(cosmic.bg_divider())),
+                    ..widget::container::Style::default()
+                }
+            }))
+            .into()
     }
 
     /// The host whose places and commands are offered: the focused pane's.
@@ -92,7 +132,7 @@ impl App {
         let host = self.host_in_use();
         let library = &self.workspace.library;
         let remove = |id| {
-            button::icon(icon::from_name("edit-delete-symbolic"))
+            button::icon(Icon::Delete.handle())
                 .extra_small()
                 .on_press(Message::Forget(id))
         };
@@ -112,7 +152,7 @@ impl App {
 
         let mut commands = settings::section().title("Commands");
         commands = commands.add(settings::item_row(vec![
-            widget::search_input("Find a command", self.forms.filter.as_str())
+            search_input("Find a command", self.forms.filter.as_str())
                 .on_input(|text| Message::Form(Field::Filter, text))
                 .into(),
         ]));
@@ -236,12 +276,10 @@ impl App {
                         .into(),
                 );
             }
-            show.push(
-                button::icon(icon::from_name("edit-delete-symbolic"))
-                    .tooltip("Close the pane and end its program")
-                    .on_press(Message::Close(vec![pane]))
-                    .into(),
-            );
+            show.push(hint(
+                button::icon(Icon::Delete.handle()).on_press(Message::Close(vec![pane])),
+                "Close the pane and end its program",
+            ));
             section = section.add(settings::item_row(show));
         }
         section.into()

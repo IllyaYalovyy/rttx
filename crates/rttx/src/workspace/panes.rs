@@ -13,19 +13,16 @@ impl Workspace {
     /// Asks the server to show a pane here, taking it from another client
     /// if `takeover` says so.
     pub(super) fn attach(&mut self, pane: &PaneRef, takeover: bool) {
-        let size = self
-            .panes
-            .get(pane)
-            .and_then(|shown| shown.wanted)
-            .or_else(|| self.info(pane).map(|info| info.size))
-            .unwrap_or_else(|| Size::new(80, 24));
+        // Until the window has given the pane a place its size is not
+        // known, and guessing one would make the server resize it twice.
+        let size = self.panes.get(pane).and_then(|shown| shown.wanted);
         let palette = self.scheme.palette;
         let Some(shown) = self.panes.get_mut(pane) else {
             return;
         };
         shown.attachment = Attachment::Attaching;
         shown.unconfirmed = None;
-        shown.told = Some(size);
+        shown.told = size;
         let request = Request::Attach {
             pane: pane.pane,
             size,
@@ -90,11 +87,13 @@ impl Workspace {
             });
         } else {
             shown.unconfirmed = Some(update.seq);
+            // The first frame after attaching is what was there already.
+            shown.unread |= !update.reset;
         }
     }
 
     /// Whether the pane is in the tab in front.
-    fn in_sight(&self, pane: &PaneRef) -> bool {
+    pub(super) fn in_sight(&self, pane: &PaneRef) -> bool {
         self.session
             .active()
             .is_some_and(|tab| tab.layout.contains(pane))
@@ -107,11 +106,12 @@ impl Workspace {
             return;
         };
         for pane in tab.layout.panes() {
-            if let Some(seq) = self
-                .panes
-                .get_mut(&pane)
-                .and_then(|shown| shown.unconfirmed.take())
-            {
+            let Some(shown) = self.panes.get_mut(&pane) else {
+                continue;
+            };
+            shown.unread = false;
+            shown.alerted = false;
+            if let Some(seq) = shown.unconfirmed.take() {
                 self.effects.push(Effect::Acknowledge { pane, seq });
             }
         }

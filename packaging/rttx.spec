@@ -36,6 +36,7 @@ Requires:       libwayland-client
 Requires:       libwayland-cursor
 Requires:       libwayland-egl
 Recommends:     mesa-vulkan-drivers
+Recommends:     cosmic-icon-theme
 
 %description
 rttx is a tiling terminal for the COSMIC desktop. Every pane runs on a small

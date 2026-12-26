@@ -1,7 +1,8 @@
 //! What the window shows: tabs, panes, the search bar and dialogs.
 
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
-use cosmic::widget::{self, button, container, icon, text, text_input};
+use cosmic::widget::tooltip::Position;
+use cosmic::widget::{self, button, container, text, text_input};
 use cosmic::{Apply, Element, theme};
 use rttx_client::State;
 use rttx_model::clipboard::PasteRisk;
@@ -12,13 +13,12 @@ use rttx_proto::message::{PaneInfo, PaneStatus};
 use rttx_proto::screen::Rgb;
 
 use crate::app::{App, Message};
+use crate::icons::Icon;
 use crate::paint::Colors;
 use crate::terminal::Terminal;
 use crate::tiles::Tiles;
 use crate::workspace::{Attachment, Dialog, Pane, SearchBar};
 
-/// The longest tab name shown in full.
-const TAB_NAME_LENGTH: usize = 18;
 /// How much of a text to paste is shown when asking about it.
 const PASTE_PREVIEW_LENGTH: usize = 400;
 
@@ -34,6 +34,34 @@ pub(crate) fn dialog_id() -> widget::Id {
 
 const fn color(rgb: Rgb) -> Color {
     Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+}
+
+/// A button with a few words that show under it while the pointer is on
+/// it. Under, because most buttons are at the top of the window or of a
+/// pane, where there is no room above.
+pub(crate) fn hint<'a>(
+    button: impl Into<Element<'a, Message>>,
+    words: &'a str,
+) -> Element<'a, Message> {
+    widget::tooltip(button, text::caption(words), Position::Bottom).into()
+}
+
+/// A field to type what to look for into.
+pub(crate) fn search_input<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+) -> widget::TextInput<'a, Message> {
+    let mark = widget::icon(Icon::Search.handle()).size(16);
+    text_input(placeholder, value).leading_icon(container(mark).padding([0, 4]).into())
+}
+
+/// The same for buttons at the bottom of the window: the words show
+/// above.
+pub(crate) fn hint_above<'a>(
+    button: impl Into<Element<'a, Message>>,
+    words: &'a str,
+) -> Element<'a, Message> {
+    widget::tooltip(button, text::caption(words), Position::Top).into()
 }
 
 /// `text` cut to `length` characters, with a mark where it was cut.
@@ -77,46 +105,59 @@ pub(crate) fn state_text(state: &State, host: &str) -> String {
 }
 
 impl App {
-    /// The tabs, in the header.
-    pub(crate) fn tabs(&self) -> Vec<Element<'_, Message>> {
-        let session = &self.workspace.session;
-        if !self.workspace.show_tabs || session.tabs.len() < 2 {
-            return Vec::new();
-        }
-        let active = session.active().map(|tab| tab.id);
-        let tabs = session
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| -> Element<'_, Message> {
-                let mut label = format!("{} {}", index + 1, shortened(&tab.name, TAB_NAME_LENGTH));
-                if self.workspace.wants_attention(tab.id) {
-                    label.push_str(" •");
-                }
-                let tab_button = if active == Some(tab.id) {
-                    button::suggested(label)
-                } else {
-                    button::text(label)
-                };
-                tab_button.on_press(Message::Activate(tab.id)).into()
-            });
-        let spacing = theme::spacing().space_xxxs;
-        vec![widget::row::with_children(tabs).spacing(spacing).into()]
+    /// The buttons at the start of the header: the list of tabs and a new
+    /// tab.
+    pub(crate) fn header_start_buttons<'a>() -> Vec<Element<'a, Message>> {
+        let tabs = hint(
+            button::icon(Icon::Sidebar.handle()).on_press(Message::Act(Action::ToggleTabs)),
+            "Show or hide the tabs",
+        );
+        let new_tab = hint(
+            button::icon(Icon::Add.handle()).on_press(Message::Act(Action::NewTab)),
+            "New tab",
+        );
+        vec![tabs, new_tab]
     }
 
     /// The buttons at the end of the header.
     pub(crate) fn header_buttons<'a>() -> Vec<Element<'a, Message>> {
-        let new_tab = button::icon(icon::from_name("tab-new-symbolic"))
-            .tooltip("New tab")
-            .on_press(Message::Act(Action::NewTab));
-        let tools = button::icon(icon::from_name("open-menu-symbolic"))
-            .tooltip("Library, hosts and preferences")
-            .on_press(Message::Act(Action::ToggleTools));
-        vec![new_tab.into(), tools.into()]
+        vec![hint(
+            button::icon(Icon::Menu.handle()).on_press(Message::Act(Action::ToggleTools)),
+            "Library, hosts and preferences",
+        )]
     }
 
     /// The window's content.
     pub(crate) fn main(&self) -> Element<'_, Message> {
+        // The window itself has no background: without one here the
+        // desktop would show wherever no pane is.
+        let background = color(self.workspace.scheme().palette.background);
+        let content = container(self.content())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .class(theme::Container::custom(move |_| container::Style {
+                background: Some(Background::Color(background)),
+                ..container::Style::default()
+            }));
+        let window: Element<'_, Message> = match self.sidebar() {
+            Some(sidebar) => widget::row::with_capacity(2)
+                .push(sidebar)
+                .push(content)
+                .into(),
+            None => content.into(),
+        };
+        let Some(page) = self.workspace.tools else {
+            return window;
+        };
+        let tools = container(self.tools(page))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End);
+        cosmic::iced::widget::stack([window, tools.into()]).into()
+    }
+
+    /// The panes, with the bars that go under them.
+    fn content(&self) -> Element<'_, Message> {
         let mut content = widget::column::with_capacity(4).push(self.panes());
         if let Some(search) = &self.workspace.search {
             content = content.push(Self::search_bar(search));
@@ -125,8 +166,7 @@ impl App {
             content = content.push(bar(text::body(format!("Command: {typed}")).into()));
         }
         if let Some(notice) = &self.workspace.notice {
-            let close = button::icon(icon::from_name("window-close-symbolic"))
-                .on_press(Message::DismissNotice);
+            let close = button::icon(Icon::Close.handle()).on_press(Message::DismissNotice);
             let line = widget::row::with_capacity(2)
                 .push(text::body(notice.as_str()).width(Length::Fill))
                 .push(close)
@@ -241,10 +281,10 @@ impl App {
             header = header.push(text::caption("•").class(theme::Text::Accent));
         }
         if let Some((index, total)) = position {
-            let previous = button::icon(icon::from_name("go-previous-symbolic"))
+            let previous = button::icon(Icon::Previous.handle())
                 .extra_small()
                 .on_press(Message::Step(false));
-            let next = button::icon(icon::from_name("go-next-symbolic"))
+            let next = button::icon(Icon::Next.handle())
                 .extra_small()
                 .on_press(Message::Step(true));
             header = header
@@ -252,15 +292,15 @@ impl App {
                 .push(text::caption(format!("{} of {total}", index + 1)))
                 .push(next);
         }
-        let hide = button::icon(icon::from_name("window-minimize-symbolic"))
+        let hide = button::icon(Icon::Hide.handle())
             .extra_small()
-            .tooltip("Take the pane out of the tab; it keeps running")
             .on_press(Message::Hide(pane.clone()));
-        let close = button::icon(icon::from_name("window-close-symbolic"))
+        let close = button::icon(Icon::Close.handle())
             .extra_small()
-            .tooltip("Close the pane and end its program")
             .on_press(Message::Close(vec![pane.clone()]));
-        header = header.push(hide).push(close);
+        header = header
+            .push(hint(hide, "Take the pane out of the tab; it keeps running"))
+            .push(hint(close, "Close the pane and end its program"));
 
         let background = self.workspace.scheme().palette.background;
         let foreground = self.workspace.scheme().palette.foreground;
@@ -393,7 +433,7 @@ impl App {
     }
 
     fn search_bar(search: &SearchBar) -> Element<'_, Message> {
-        let input = widget::search_input("Find in the pane", search.pattern.as_str())
+        let input = search_input("Find in the pane", search.pattern.as_str())
             .id(search_id())
             .on_input(Message::SearchPattern)
             .on_submit(|_| Message::Find(true))
@@ -416,20 +456,15 @@ impl App {
                     .label("Match case")
                     .on_toggle(Message::SearchCase),
             )
-            .push(
-                button::icon(icon::from_name("go-up-symbolic"))
-                    .tooltip("Earlier match")
-                    .on_press(Message::Find(true)),
-            )
-            .push(
-                button::icon(icon::from_name("go-down-symbolic"))
-                    .tooltip("Later match")
-                    .on_press(Message::Find(false)),
-            )
-            .push(
-                button::icon(icon::from_name("window-close-symbolic"))
-                    .on_press(Message::Act(Action::Search)),
-            );
+            .push(hint_above(
+                button::icon(Icon::Up.handle()).on_press(Message::Find(true)),
+                "Earlier match",
+            ))
+            .push(hint_above(
+                button::icon(Icon::Down.handle()).on_press(Message::Find(false)),
+                "Later match",
+            ))
+            .push(button::icon(Icon::Close.handle()).on_press(Message::Act(Action::Search)));
         bar(line.into())
     }
 

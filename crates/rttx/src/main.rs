@@ -1,10 +1,15 @@
 //! rttx: a tiling terminal whose panes live on servers and outlive it.
 
 mod app;
+mod desktop;
 mod drawer;
+mod icons;
 mod keys;
 mod links;
 mod paint;
+#[cfg(test)]
+mod screens;
+mod sidebar;
 mod terminal;
 #[cfg(test)]
 mod testing;
@@ -94,6 +99,12 @@ fn main() -> ExitCode {
     if let Some(problem) = problems.into_iter().next() {
         workspace.notice = Some(problem);
     }
+    let variable = |name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value: &String| !value.is_empty())
+    };
+    workspace.set_user(variable("HOME"), variable("USER"));
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -117,11 +128,24 @@ fn main() -> ExitCode {
         runtime: runtime.handle().clone(),
     };
 
-    let window = cosmic::app::Settings::default().size_limits(
+    let size = flags
+        .workspace
+        .session
+        .window
+        .map_or(app::DEFAULT_WINDOW, |(width, height)| {
+            #[expect(clippy::cast_precision_loss, reason = "window sizes are small")]
+            cosmic::iced::Size::new(width as f32, height as f32)
+        });
+    let mut window = cosmic::app::Settings::default().size(size).size_limits(
         cosmic::iced::Limits::NONE
             .min_width(240.0)
             .min_height(160.0),
     );
+    // The toolkit's own widgets take their icons from the desktop.
+    let icons = desktop::icon_directories(|name| std::env::var(name).ok());
+    if let Some(theme) = desktop::icon_theme(&icons, Path::is_file) {
+        window = window.default_icon_theme(theme);
+    }
     match cosmic::app::run::<App>(window, flags) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

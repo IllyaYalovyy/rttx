@@ -135,7 +135,8 @@ impl Workspace {
                     });
                 }
             }
-            Event::Bell(_) => {
+            Event::Bell(pane) => {
+                self.alerted(&PaneRef::new(host.clone(), pane));
                 if self.settings.audible_bell {
                     self.effects.push(Effect::Bell);
                 }
@@ -143,11 +144,22 @@ impl Workspace {
             Event::Notification { pane, title, body } => {
                 // What the user is looking at needs no notification.
                 let pane = PaneRef::new(host.clone(), pane);
+                self.alerted(&pane);
                 if self.focused() != Some(&pane) {
                     self.effects.push(Effect::Notify { title, body });
                 }
             }
             Event::Stopping(_) => {}
+        }
+    }
+
+    /// Marks a pane that asked for attention while its tab was not in
+    /// front, until the tab is.
+    fn alerted(&mut self, pane: &PaneRef) {
+        if !self.in_sight(pane)
+            && let Some(shown) = self.panes.get_mut(pane)
+        {
+            shown.alerted = true;
         }
     }
 

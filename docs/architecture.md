@@ -39,6 +39,19 @@ client never needs to know those modes to be right.
 A client therefore holds no terminal state that could go wrong. Attaching
 to a pane, from the same client or another one, starts with the full frame.
 
+A pane has the size its client shows it at, and keeps it while no client
+shows it: detaching resizes nothing. A client that attaches before its
+window has given the pane a place sends no size, and the pane stays as it
+is until the client knows better. Resizing rewraps text and makes programs
+redraw, so it happens only when what the user sees changes.
+
+Frames go only to the client that holds a pane, and a client lets the
+server wait with further frames for panes of tabs that are not in front.
+What every client is told about every pane is small: its title, directory
+and running command, and whether its program wrote to the terminal a
+moment ago. From that and from the frames it holds back, a client marks
+the tabs in which something goes on.
+
 ## Keeper and worker
 
 The server is two processes from one executable.
@@ -144,5 +157,8 @@ The tests run the real parts against each other wherever that is possible:
 - the client's link against that server, including installation through a
   stand-in for `ssh`;
 - the workspace by itself;
-- the widgets without a window: events in, messages out, and drawing into a
-  renderer that shows nothing.
+- the widgets without a window: events in, messages out;
+- the whole window as pictures: scenes with made-up hosts are drawn by a
+  renderer that needs no screen, with fonts and icons that come with the
+  repository, and compared pixel by pixel with pictures kept next to the
+  tests, at several window sizes and screen densities.

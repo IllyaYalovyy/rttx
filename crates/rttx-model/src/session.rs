@@ -221,6 +221,13 @@ pub struct Session {
     /// The tab in front; `None` only when there are no tabs.
     #[serde(default)]
     pub active: Option<TabId>,
+    /// The list of tabs is not shown.
+    #[serde(default)]
+    pub tabs_hidden: bool,
+    /// Width and height of the window when it was last used, so that it
+    /// opens as it was and panes are not resized for nothing.
+    #[serde(default)]
+    pub window: Option<(u32, u32)>,
 }
 
 impl Session {
@@ -887,8 +894,8 @@ mod tests {
     #[test]
     fn repairing_an_empty_session_leaves_nothing_active() {
         let mut session = Session {
-            tabs: vec![],
             active: Some(TabId::new()),
+            ..Session::default()
         };
         session.repair();
         assert_eq!(session.active, None);
