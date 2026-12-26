@@ -3,8 +3,11 @@
 
 #![allow(clippy::unwrap_used, reason = "helpers shared by tests")]
 
+use std::fmt::Write;
+
 use pretty_assertions::assert_eq;
 use proptest::prelude::*;
+use rttx_proto::cbor;
 use rttx_proto::input::{Input, Scroll};
 use rttx_proto::screen::Size;
 use rttx_term::{Checkpoint, Emulator, Options};
@@ -26,8 +29,8 @@ fn options() -> Options {
 fn restored(emulator: &mut Emulator) -> Emulator {
     let (checkpoint, _) = emulator.checkpoint();
     // Through the serializer, as it would be when written to disk.
-    let bytes = postcard::to_stdvec(&checkpoint).unwrap();
-    let checkpoint: Checkpoint = postcard::from_bytes(&bytes).unwrap();
+    let bytes = cbor::to_vec(&checkpoint).unwrap();
+    let checkpoint: Checkpoint = cbor::from_slice(&bytes).unwrap().unwrap();
     Emulator::restore(&checkpoint, options())
 }
 
@@ -246,4 +249,103 @@ fn a_restored_terminal_can_be_resized() {
     }
     assert_eq!(copy.text()[0], "a line that wraps at sixteen columns");
     assert_eq!(original.frame(), copy.frame());
+}
+
+/// A terminal with something of everything a checkpoint holds: scrollback,
+/// colours, a wide character, a link, a title, a changed palette entry, a
+/// scroll region, modes, and an escape sequence cut short.
+fn busy() -> Emulator {
+    let mut emulator = Emulator::new(SIZE, options());
+    for line in 0..9 {
+        emulator.advance(format!("line {line}\r\n").as_bytes());
+    }
+    emulator.advance(b"\x1b]2;a title\x07\x1b]4;1;rgb:c8/00/00\x07");
+    emulator.advance(b"\x1b[?2004h\x1b[2;5r\x1b[4 q");
+    emulator.advance(b"\x1b[1;4;38;5;1;48;2;10;20;30mred\x1b[0m ");
+    emulator.advance("\u{4e16}\x1b]8;;https://example.org\x07link\x1b]8;;\x07".as_bytes());
+    emulator.advance(b"\x1b[38;5");
+    emulator
+}
+
+/// What the first build that wrote checkpoints by the rules of
+/// `rttx_proto::cbor` wrote for [`busy`]. Checkpoints like it are on disk
+/// wherever rttx ran, and reading them is what keeps the screens over an
+/// update. These bytes are never changed; what a checkpoint gains later is
+/// tested with a new terminal and new bytes.
+const KEPT: &str = "aa00a20010010601a3008aa10081a30101020603666c696e652030a10081a301 \
+    01020603666c696e652031a10081a30101020603666c696e652032a10081a301 \
+    01020603666c696e652033a20084a400a3008201a10001018202a100830a1418 \
+    1e021841010102030363726564a201010201a3010202010363e4b896a400a104 \
+    000101020403646c696e6b01817368747470733a2f2f6578616d706c652e6f72 \
+    67a10081a30101020603666c696e652035a10081a30101020603666c696e6520 \
+    36a10081a30101020603666c696e652037a10081a30101020603666c696e6520 \
+    38a002a1000a03a002a202a1000a03a00419c5010519ffff078201a009820205 \
+    0a6761207469746c650b8182018318c800000c461b5b33383b35";
+
+fn unhex(text: &str) -> Vec<u8> {
+    let digits: Vec<_> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(&pair.iter().collect::<String>(), 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_checkpoint_of_an_older_build_restores_the_terminal() {
+    let (now, _) = busy().checkpoint();
+    let written = cbor::to_vec(&now).unwrap();
+    let hex = written.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    assert!(!KEPT.is_empty(), "this build writes:\n{hex}");
+
+    let kept: Checkpoint = cbor::from_slice(&unhex(KEPT)).unwrap().unwrap();
+    assert_eq!(kept, now);
+    let mut restored = Emulator::restore(&kept, options());
+    assert_indistinguishable(&mut busy(), &mut restored);
+}
+
+#[test]
+fn a_checkpoint_of_a_newer_build_restores_the_terminal() {
+    let (now, _) = busy().checkpoint();
+    let written = cbor::to_vec(&now).unwrap();
+    let newer = cbor::future::with_new_fields(&written);
+    assert!(newer.len() > 30, "structs all through the checkpoint");
+    for bytes in newer {
+        let read: Option<Checkpoint> = cbor::from_slice(&bytes).unwrap();
+        assert_eq!(read.as_ref(), Some(&now));
+    }
+    // Colours, cursor shapes and the like that this build does not know
+    // are replaced by plain ones. The terminal is still there.
+    let newer = cbor::future::with_new_variants(&written);
+    assert!(newer.len() >= 3, "the colours and the shape of the cursor");
+    for bytes in newer {
+        let read: Option<Checkpoint> = cbor::from_slice(&bytes).unwrap();
+        let mut restored = Emulator::restore(&read.unwrap(), options());
+        assert_eq!(restored.text(), busy().text());
+        assert_eq!(restored.title(), Some("a title"));
+        restored.advance(b"more");
+    }
+}
+
+/// What is on disk may be damaged. Whatever of it can still be read must
+/// give a terminal, not take the server down with it.
+#[test]
+fn a_damaged_checkpoint_that_can_be_read_gives_a_terminal() {
+    let written = unhex(KEPT);
+    let mut read = 0;
+    for number in [0, 1, 7, 200, 60_000, u64::from(u32::MAX), u64::MAX] {
+        for bytes in cbor::future::with_other_numbers(&written, number) {
+            let Ok(Some(checkpoint)) = cbor::from_slice::<Checkpoint>(&bytes) else {
+                continue;
+            };
+            read += 1;
+            let mut restored = Emulator::restore(&checkpoint, options());
+            restored.advance(b"more\r\n\x1b[2J\x1b[H\x1b[?1049h\x1b[?1049l");
+            let _ = restored.frame();
+            let _ = restored.checkpoint();
+        }
+    }
+    assert!(read > 300, "only {read} damaged checkpoints could be read");
 }

@@ -221,12 +221,7 @@ mod tests {
     #[test]
     fn the_home_on_another_host_follows_the_user_ssh_logs_in_as() {
         let ssh = |destination: &str| Host {
-            kind: HostKind::Ssh {
-                destination: destination.to_owned(),
-                port: None,
-                identity_file: None,
-                jump: None,
-            },
+            kind: HostKind::ssh(destination),
             ..Host::local()
         };
         let home = |host: &Host| home_on(Some(host), Some("/Users/me"), Some("me"));

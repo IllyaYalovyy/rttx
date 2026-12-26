@@ -1,7 +1,6 @@
 //! What to do about the server a connection reached.
 
-use rttx_proto::message::Hello;
-use rttx_proto::{MAGIC, PROTOCOL_VERSION};
+use rttx_proto::{Hello, PROTOCOL_VERSION};
 use semver::Version;
 
 /// The client's decision once a server has introduced itself.
@@ -17,13 +16,14 @@ pub(crate) enum Plan {
 
 /// Decides what to do about a server, for a client of version `ours`.
 ///
-/// An older server is replaced, which its panes survive. A newer one is left
-/// alone: it would go back and forth between clients of different versions,
-/// and the client is the thing to update.
+/// An older server is replaced, which its panes survive. A newer one of
+/// the same generation of the protocol is talked to as it is: the protocol
+/// grows by addition, so it understands this client, and what it says
+/// that this client does not know is skipped. Replacing it would send it
+/// back and forth between clients of different versions. Only a server of
+/// a later generation cannot be used, and then the client is the thing to
+/// update.
 pub(crate) fn plan(ours: &str, server: &Hello) -> Plan {
-    if server.magic != MAGIC {
-        return Plan::Refuse("What answered is not an rttx server.".to_owned());
-    }
     if server.protocol > PROTOCOL_VERSION {
         return Plan::Refuse(format!(
             "The server there is newer (version {}) than this rttx (version {ours}). \
@@ -55,7 +55,6 @@ mod tests {
 
     fn server(protocol: u32, build: &str) -> Hello {
         Hello {
-            magic: MAGIC,
             protocol,
             build: build.to_owned(),
             name: "host".to_owned(),
@@ -108,14 +107,5 @@ mod tests {
             reason.contains("3.0.0") && reason.contains("Update rttx"),
             "{reason}"
         );
-    }
-
-    #[test]
-    fn something_that_is_not_rttx_is_refused() {
-        let stranger = Hello {
-            magic: *b"HTTP",
-            ..server(PROTOCOL_VERSION, "2.1.0")
-        };
-        assert!(matches!(plan("2.1.0", &stranger), Plan::Refuse(_)));
     }
 }

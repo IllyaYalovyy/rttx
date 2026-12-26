@@ -51,6 +51,25 @@ macro_rules! id_type {
             }
         }
 
+        impl<C> minicbor::Encode<C> for $name {
+            fn encode<W: minicbor::encode::Write>(
+                &self,
+                encoder: &mut minicbor::Encoder<W>,
+                context: &mut C,
+            ) -> Result<(), minicbor::encode::Error<W::Error>> {
+                crate::cbor::uuid_bytes::encode(&self.0, encoder, context)
+            }
+        }
+
+        impl<'b, C> minicbor::Decode<'b, C> for $name {
+            fn decode(
+                decoder: &mut minicbor::Decoder<'b>,
+                context: &mut C,
+            ) -> Result<Self, minicbor::decode::Error> {
+                crate::cbor::uuid_bytes::decode(decoder, context).map(Self)
+            }
+        }
+
         impl FromStr for $name {
             type Err = uuid::Error;
 

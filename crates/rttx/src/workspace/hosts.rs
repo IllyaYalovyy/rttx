@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rttx_client::{LinkError, LinkEvent, State};
 use rttx_model::hosts::HostKey;
 use rttx_model::layout::PaneRef;
+use rttx_model::settings::RerunRule;
 use rttx_proto::message::{DetachReason, Error, Event, PaneSpec, Request, Response, ServerConfig};
 use rttx_proto::screen::Size;
 
@@ -51,9 +52,10 @@ impl Workspace {
 
     /// The settings every server gets from this client.
     fn server_config(&self) -> ServerConfig {
+        let rules = self.settings.rerun_rules.iter();
         ServerConfig {
-            scrollback_lines: self.settings.scrollback_lines,
-            rerun_rules: self.settings.rerun_rules.clone(),
+            scrollback_lines: Some(self.settings.scrollback_lines),
+            rerun_rules: Some(rules.map(RerunRule::to_wire).collect()),
         }
     }
 
@@ -120,7 +122,7 @@ impl Workspace {
             }
             Event::Detached { pane, reason } => {
                 let pane = PaneRef::new(host.clone(), pane);
-                if let (DetachReason::TakenOver(by), Some(shown)) =
+                if let (Some(DetachReason::TakenOver(by)), Some(shown)) =
                     (reason, self.panes.get_mut(&pane))
                 {
                     shown.attachment = Attachment::TakenOver(by);

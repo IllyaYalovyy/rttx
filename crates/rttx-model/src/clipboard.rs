@@ -117,17 +117,20 @@ mod tests {
 
     use super::*;
 
-    const GUARD: PasteGuard = PasteGuard {
-        enabled: true,
-        multiline: true,
-        max_bytes: 20,
-    };
+    fn guard() -> PasteGuard {
+        PasteGuard {
+            enabled: true,
+            multiline: true,
+            max_bytes: 20,
+            ..PasteGuard::default()
+        }
+    }
 
     #[test]
     fn a_short_single_line_is_harmless() {
-        assert_eq!(paste_needs_confirmation("ls -la", &GUARD, false), None);
-        assert_eq!(paste_needs_confirmation("a\tb", &GUARD, false), None);
-        assert_eq!(paste_needs_confirmation("", &GUARD, false), None);
+        assert_eq!(paste_needs_confirmation("ls -la", &guard(), false), None);
+        assert_eq!(paste_needs_confirmation("a\tb", &guard(), false), None);
+        assert_eq!(paste_needs_confirmation("", &guard(), false), None);
     }
 
     #[test]
@@ -143,7 +146,7 @@ mod tests {
         ];
         for (text, lines) in cases {
             assert_eq!(
-                paste_needs_confirmation(text, &GUARD, false),
+                paste_needs_confirmation(text, &guard(), false),
                 Some(PasteRisk::Multiline { lines }),
                 "{text:?}"
             );
@@ -152,14 +155,14 @@ mod tests {
 
     #[test]
     fn several_lines_are_fine_with_bracketed_paste() {
-        assert_eq!(paste_needs_confirmation("a\nb\nc", &GUARD, true), None);
+        assert_eq!(paste_needs_confirmation("a\nb\nc", &guard(), true), None);
     }
 
     #[test]
     fn the_multiline_check_can_be_switched_off() {
         let guard = PasteGuard {
             multiline: false,
-            ..GUARD
+            ..guard()
         };
         assert_eq!(paste_needs_confirmation("a\nb", &guard, false), None);
     }
@@ -175,7 +178,7 @@ mod tests {
         ] {
             for bracketed in [false, true] {
                 assert_eq!(
-                    paste_needs_confirmation(text, &GUARD, bracketed),
+                    paste_needs_confirmation(text, &guard(), bracketed),
                     Some(PasteRisk::ControlCharacters),
                     "{text:?}"
                 );
@@ -187,7 +190,7 @@ mod tests {
     fn control_characters_outrank_the_other_risks() {
         let text = "line one\nline two with an escape \u{1b} and more than twenty bytes";
         assert_eq!(
-            paste_needs_confirmation(text, &GUARD, false),
+            paste_needs_confirmation(text, &guard(), false),
             Some(PasteRisk::ControlCharacters)
         );
     }
@@ -196,14 +199,14 @@ mod tests {
     fn a_paste_over_the_limit_is_large() {
         let exactly = "x".repeat(20);
         let over = "x".repeat(21);
-        assert_eq!(paste_needs_confirmation(&exactly, &GUARD, true), None);
+        assert_eq!(paste_needs_confirmation(&exactly, &guard(), true), None);
         assert_eq!(
-            paste_needs_confirmation(&over, &GUARD, true),
+            paste_needs_confirmation(&over, &guard(), true),
             Some(PasteRisk::Large { bytes: 21 })
         );
         // The size is counted in bytes, not characters.
         assert_eq!(
-            paste_needs_confirmation("ééééééééééé", &GUARD, true),
+            paste_needs_confirmation("ééééééééééé", &guard(), true),
             Some(PasteRisk::Large { bytes: 22 })
         );
     }
@@ -212,7 +215,7 @@ mod tests {
     fn a_disabled_guard_lets_everything_through() {
         let guard = PasteGuard {
             enabled: false,
-            ..GUARD
+            ..guard()
         };
         let text = "a\nb\u{1b} and a lot more text than the limit";
         assert_eq!(paste_needs_confirmation(text, &guard, false), None);

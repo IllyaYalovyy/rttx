@@ -17,7 +17,7 @@ use rttx_model::layout::{Axis, PaneRef, Rect};
 use rttx_model::library::Command;
 use rttx_model::session::{TabId, Visible};
 use rttx_model::settings::{Settings, ThemeChoice};
-use rttx_model::store::Paths;
+use rttx_model::store::{Paths, Unknown};
 use rttx_proto::input::{KeyEvent, KeyKind};
 use rttx_proto::message::Response;
 use uuid::Uuid;
@@ -38,6 +38,9 @@ pub(crate) struct Flags {
     pub(crate) workspace: Workspace,
     /// Where the state is kept.
     pub(crate) paths: Paths,
+    /// The parts of the state whose files could not be read. They are left
+    /// as they are: these parts are not saved.
+    pub(crate) kept: Vec<Stored>,
     /// Who this client is to servers.
     pub(crate) identity: Identity,
     /// The server executable, when there is one.
@@ -215,6 +218,8 @@ pub(crate) struct App {
     core: Core,
     pub(crate) workspace: Workspace,
     paths: Paths,
+    /// The parts of the state that are not saved (see [`Flags::kept`]).
+    kept: Vec<Stored>,
     identity: Identity,
     server: Option<PathBuf>,
     runtime: tokio::runtime::Handle,
@@ -237,7 +242,7 @@ pub(crate) struct App {
 /// The colours for the preferences and the desktop's appearance.
 fn scheme_for(settings: &Settings, system_is_dark: bool) -> Scheme {
     let dark = match settings.theme {
-        ThemeChoice::System => system_is_dark,
+        ThemeChoice::System | ThemeChoice::Other(_) => system_is_dark,
         ThemeChoice::Light => false,
         ThemeChoice::Dark => true,
     };
@@ -283,6 +288,7 @@ impl App {
             core,
             workspace: flags.workspace,
             paths: flags.paths,
+            kept: flags.kept,
             identity: flags.identity,
             server: flags.server,
             runtime: flags.runtime,
@@ -614,6 +620,7 @@ impl App {
             port,
             identity_file: filled(&self.forms.host_identity).map(PathBuf::from),
             jump: filled(&self.forms.host_jump),
+            unknown: Unknown::default(),
         };
         let name = filled(&self.forms.host_name).unwrap_or(destination);
         self.workspace.add_host(&name, kind);
@@ -689,7 +696,7 @@ impl App {
         self.workspace.set_scheme(scheme);
         self.forms.scrollback = self.workspace.settings.scrollback_lines.to_string();
         let theme = match self.workspace.settings.theme {
-            ThemeChoice::System => cosmic::theme::system_preference(),
+            ThemeChoice::System | ThemeChoice::Other(_) => cosmic::theme::system_preference(),
             ThemeChoice::Light => cosmic::theme::system_light(),
             ThemeChoice::Dark => cosmic::theme::system_dark(),
         };
@@ -827,6 +834,9 @@ impl App {
     }
 
     fn save(&mut self, stored: Stored) {
+        if self.kept.contains(&stored) {
+            return;
+        }
         let saved = match stored {
             Stored::Session => self.workspace.session.save(&self.paths.session_file()),
             Stored::Settings => self.workspace.settings.save(&self.paths.settings_file()),

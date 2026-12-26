@@ -3,6 +3,27 @@
 //! Preferences, hosts and the library are TOML documents meant to be edited
 //! by hand; the session is a JSON document written by the program. Every save
 //! replaces the file atomically, so a crash never leaves a half-written file.
+//!
+//! # How the files grow
+//!
+//! A file is read by builds older and newer than the one that wrote it: the
+//! program is updated, a configuration is shared between computers, an
+//! update is taken back. No file carries a version, and none is ever
+//! converted. Instead:
+//!
+//! - What a file lacks is filled in: every field but the one that names a
+//!   record has a default.
+//! - What a file holds that this build does not know is kept and written
+//!   back where it was: each table has an [`Unknown`] for it.
+//! - A choice among named values may get more names. One that this build
+//!   does not know is kept as the text it is, and treated as the default.
+//! - The name and the meaning of a field never change. What replaces a
+//!   field gets a new name.
+//! - A file that cannot be read is not written over: see [`set_aside`].
+//!
+//! The tests of each document keep a file as an earlier build wrote it,
+//! which must be read for ever, and a file as a later build might write
+//! it, of which nothing may be lost when it is saved again.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -10,8 +31,30 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// What a table of a TOML document holds that this build does not know. A
+/// newer build wrote it, or the user did. It is written back as it was read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Unknown(toml::Table);
+
+// Tables compare as their text does; only a number that is not one, which
+// a document cannot hold, would differ from itself.
+impl Eq for Unknown {}
+
+impl Unknown {
+    /// Whether everything in the table was understood.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// What an object of a JSON document holds that this build does not know.
+/// It is written back as it was read.
+pub type UnknownJson = serde_json::Map<String, serde_json::Value>;
 
 /// Why a file could not be loaded or saved.
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +129,40 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError>
     let mut text = serde_json::to_string_pretty(value).map_err(|error| unwritable(path, error))?;
     text.push('\n');
     write_atomic(path, text.as_bytes())
+}
+
+/// Moves a file that could not be read out of the way, so that what is
+/// saved next does not replace it, and returns where it is now.
+///
+/// It may be the work of a newer build, or hold a mistake that is easily
+/// mended: it is never deleted, and it never takes the place of a file set
+/// aside before it.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Io`] when the file cannot be moved.
+pub fn set_aside(path: &Path) -> Result<PathBuf, StoreError> {
+    let io_error = |source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut number = 0_u32;
+    loop {
+        number += 1;
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".unreadable-{number}"));
+        let aside = PathBuf::from(name);
+        // A hard link fails where something is: nothing is replaced, even
+        // when two programs set a file aside at once.
+        match fs::hard_link(path, &aside) {
+            Ok(()) => {
+                fs::remove_file(path).map_err(io_error)?;
+                return Ok(aside);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_error(error)),
+        }
+    }
 }
 
 /// Replaces the file at `path` with `contents` in one step.
@@ -250,6 +327,76 @@ impl Paths {
     }
 }
 
+/// Helpers for the tests of the documents.
+#[cfg(test)]
+pub(crate) mod testing {
+    use serde_json::Value;
+
+    /// What of `written` is not in `saved`, as the paths to it. `saved` may
+    /// hold more: what a build fills in.
+    pub(crate) fn lost(written: &Value, saved: &Value) -> Vec<String> {
+        let mut paths = Vec::new();
+        compare(written, saved, "", &mut paths);
+        paths
+    }
+
+    fn compare(written: &Value, saved: &Value, path: &str, lost: &mut Vec<String>) {
+        match (written, saved) {
+            (Value::Object(written), Value::Object(saved)) => {
+                for (key, value) in written {
+                    let path = format!("{path}/{key}");
+                    match saved.get(key) {
+                        Some(kept) => compare(value, kept, &path, lost),
+                        None => lost.push(path),
+                    }
+                }
+            }
+            (Value::Array(written), Value::Array(saved)) if written.len() == saved.len() => {
+                for (index, (value, kept)) in written.iter().zip(saved).enumerate() {
+                    compare(value, kept, &format!("{path}/{index}"), lost);
+                }
+            }
+            _ if written == saved => {}
+            _ => lost.push(path.to_owned()),
+        }
+    }
+
+    /// A TOML document as a tree that [`lost`] compares.
+    pub(crate) fn toml_tree(text: &str) -> Value {
+        let table: toml::Table = toml::from_str(text).unwrap();
+        serde_json::to_value(table).unwrap()
+    }
+
+    /// Checks that a document a later build might write is read by this
+    /// one, and that nothing of it is lost when this one saves it again.
+    pub(crate) fn assert_toml_is_kept<T>(newer: &str) -> T
+    where
+        T: serde::de::DeserializeOwned + serde::Serialize + PartialEq + std::fmt::Debug,
+    {
+        let read: T = toml::from_str(newer).unwrap();
+        let saved = toml::to_string_pretty(&read).unwrap();
+        assert_eq!(
+            lost(&toml_tree(newer), &toml_tree(&saved)),
+            [""; 0],
+            "{saved}"
+        );
+        // And what was saved reads as the same.
+        assert_eq!(toml::from_str::<T>(&saved).unwrap(), read);
+        read
+    }
+
+    #[test]
+    fn what_is_lost_is_found() {
+        let written = toml_tree("a = 1\nb = [{ c = 2, d = 3 }]\n[e]\nf = \"x\"");
+        let more = toml_tree("a = 1\nz = 0\nb = [{ c = 2, d = 3, y = 0 }]\n[e]\nf = \"x\"\ng = 1");
+        assert_eq!(lost(&written, &more), [""; 0]);
+        let less = toml_tree("a = 2\nb = [{ c = 2 }]\n[e]");
+        assert_eq!(lost(&written, &less), ["/a", "/b/0/d", "/e/f"]);
+        let shorter = toml_tree("a = 1\nb = []\n[e]\nf = \"x\"");
+        assert_eq!(lost(&written, &shorter), ["/b"]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -356,6 +503,24 @@ mod tests {
         fs::write(&path, "{\"name\": 1}").unwrap();
         let error = load_json::<Document>(&path).unwrap_err();
         assert!(matches!(error, StoreError::Parse { .. }));
+    }
+
+    #[test]
+    fn a_file_set_aside_is_kept_and_takes_the_place_of_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.json");
+        for (contents, aside) in [
+            ("first", "doc.json.unreadable-1"),
+            ("second", "doc.json.unreadable-2"),
+        ] {
+            fs::write(&path, contents).unwrap();
+            assert_eq!(set_aside(&path).unwrap(), dir.path().join(aside));
+            assert!(!path.exists());
+        }
+        let kept = |name| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(kept("doc.json.unreadable-1"), "first");
+        assert_eq!(kept("doc.json.unreadable-2"), "second");
+        assert!(matches!(set_aside(&path), Err(StoreError::Io { .. })));
     }
 
     #[test]

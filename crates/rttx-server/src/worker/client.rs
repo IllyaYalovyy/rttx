@@ -4,12 +4,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use rttx_proto::codec::Codec;
+use rttx_proto::codec::{Codec, Incoming, Outgoing};
 use rttx_proto::ids::{ClientId, PaneId};
 use rttx_proto::message::{
-    ClientInfo, ClientMessage, Error, Hello, Request, Response, ServerInfo, ServerMessage,
+    ClientInfo, ClientMessage, Error, Request, Response, ServerInfo, ServerMessage,
 };
-use rttx_proto::{MAGIC, PROTOCOL_VERSION};
+use rttx_proto::{Hello, PROTOCOL_VERSION};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -27,26 +27,25 @@ pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
     let mut source = FramedRead::new(reading, Codec::<ServerMessage, ClientMessage>::new());
     let mut sink = FramedWrite::new(writing, Codec::<ServerMessage, ClientMessage>::new());
 
-    let Ok(Some(Ok(ClientMessage::Hello(hello)))) =
+    let Ok(Some(Ok(Incoming::Hello(hello)))) =
         tokio::time::timeout(HELLO_TIMEOUT, source.next()).await
     else {
         return;
     };
-    let ours = ServerMessage::Hello(Hello {
-        magic: MAGIC,
+    let ours = Hello {
         protocol: PROTOCOL_VERSION,
         build: env!("CARGO_PKG_VERSION").to_owned(),
         name: hostname(),
         id: uuid(&shared),
-    });
-    if sink.send(&ours).await.is_err() || hello.magic != MAGIC {
+    };
+    if sink.send(Outgoing::Hello(&ours)).await.is_err() {
         return;
     }
-    // A client of another version has learnt ours. All it can do now is ask
-    // to have this server replaced by its own version.
+    // A client of another generation has learnt ours. All it can do now is
+    // ask to have this server replaced by its own version.
     if hello.protocol != PROTOCOL_VERSION {
         let next = tokio::time::timeout(HELLO_TIMEOUT, source.next()).await;
-        if matches!(next, Ok(Some(Ok(ClientMessage::Replace)))) {
+        if matches!(next, Ok(Some(Ok(Incoming::Replace)))) {
             replace(&shared, peer);
         }
         return;
@@ -58,19 +57,41 @@ pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
     };
     let (messages, mut outgoing) = mpsc::unbounded_channel();
     let serial = shared.join(client.id, messages);
-    tracing::info!(client = %client.id, name = client.name, "client connected");
+    tracing::info!(client = %client.id, name = client.name, build = hello.build, "client connected");
     let writer = tokio::task::spawn_local(async move {
         while let Some(message) = outgoing.recv().await {
-            if sink.send(&message).await.is_err() {
+            if sink.send(Outgoing::Message(&message)).await.is_err() {
                 break;
             }
         }
     });
 
-    while let Some(Ok(message)) = source.next().await {
+    loop {
+        let message = match source.next().await {
+            Some(Ok(Incoming::Message(message))) => message,
+            Some(Ok(Incoming::Replace)) => {
+                replace(&shared, peer);
+                continue;
+            }
+            // A newer client said something this build does not know. What
+            // it needs an answer to, it asks as a request.
+            Some(Ok(Incoming::Unknown)) => {
+                tracing::debug!(client = %client.id, "ignored a message of a kind unknown here");
+                continue;
+            }
+            Some(Ok(Incoming::Hello(_))) => continue,
+            Some(Err(error)) => {
+                tracing::warn!(client = %client.id, %error, "dropping a client that makes no sense");
+                break;
+            }
+            None => break,
+        };
         match message {
             ClientMessage::Request { id, request } => {
-                let result = answer(&shared, &client, request).await;
+                let result = match request {
+                    Some(request) => answer(&shared, &client, request).await,
+                    None => Err(Error::Unsupported),
+                };
                 shared.send(client.id, ServerMessage::Response { id, result });
             }
             ClientMessage::Input { pane, input } => {
@@ -93,8 +114,6 @@ pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
                     },
                 );
             }
-            ClientMessage::Replace => replace(&shared, peer),
-            ClientMessage::Hello(_) => {}
         }
     }
 
@@ -213,11 +232,12 @@ async fn answer(
             started_ms: shared.started_ms,
             state_dir: shared.paths.state.to_string_lossy().into_owned(),
         })),
-        Request::GetConfig => Ok(Response::Config(shared.config())),
+        Request::GetConfig => Ok(Response::Config(shared.config().told())),
         Request::SetConfig(config) => {
             config
                 .rerun_rules
                 .iter()
+                .flatten()
                 .try_for_each(rerun::check)
                 .map_err(Error::Invalid)?;
             shared

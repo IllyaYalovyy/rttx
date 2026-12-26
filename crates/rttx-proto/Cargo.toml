@@ -12,7 +12,7 @@ publish.workspace = true
 [dependencies]
 bitflags.workspace = true
 bytes.workspace = true
-postcard.workspace = true
+minicbor.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true

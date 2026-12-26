@@ -185,6 +185,13 @@ icons are the application's own. A picture that differs is left in
 | A server's panes | `~/.local/state/rttx/panes/` on its host |
 | Installed servers | `~/.local/share/rttx/server/` on remote hosts |
 
+Every file is read by older and newer versions of rttx than the one that
+wrote it, and what a version does not know in a file it leaves in place. A
+file that cannot be read is never written over: one you edit stays as it
+is until it is mended (rttx says what is wrong and saves no changes to it
+meanwhile), the others are moved aside with `unreadable` in their name.
+How that is done is in [docs/architecture.md](docs/architecture.md).
+
 `rttx-server list` shows the panes of the server on a host and
 `rttx-server stop` stops it; with `--close-panes` it ends the panes too.
 Set `RTTX_LOG=debug` for more on standard error.
@@ -199,8 +206,10 @@ Set `RTTX_LOG=debug` for more on standard error.
   written for bash, zsh and fish; only the one for bash is tested.
 - A restored pane has its screen, scrollback, title and modes, but not
   custom tab stops, the title stack or a search in progress.
-- A new format of the saved screens starts panes with an empty scrollback
-  once after the update that brings it.
+- Servers of the first test builds (before the protocol and the files
+  were made to grow by addition) are replaced on connecting like any older
+  server, but their panes start again as after a reboot, without
+  scrollback. From this version on an update keeps them.
 - Commands saved to "run in a new pane" are not run yet.
 
 ## Layout of the code

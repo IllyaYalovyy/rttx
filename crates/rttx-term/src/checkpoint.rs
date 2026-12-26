@@ -10,6 +10,10 @@
 //! [`crate::scanner`]) or reached through a documented detour (the screen that
 //! is not currently shown).
 //!
+//! A checkpoint is kept on disk and read by the build that replaces the one
+//! that wrote it, so it is written by the rules of [`rttx_proto::cbor`]:
+//! what a later build adds to it does not make an older one unreadable.
+//!
 //! Not preserved: custom tab stops, the stack of saved titles, keyboard modes
 //! pushed below the top of each screen's stack, and an ongoing search. A
 //! restored terminal has default tab stops, an empty title stack and keyboard
@@ -25,47 +29,87 @@ use alacritty_terminal::vte::ansi::{
     KeyboardModes, KeyboardModesApplyBehavior, NamedColor, NamedMode, NamedPrivateMode,
     Rgb as AnsiRgb, StandardCharset,
 };
-use rttx_proto::screen::{Attrs, Color, Line, PALETTE_CURSOR, Rgb, Size, Style};
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
+use rttx_proto::cbor::{is_default, open};
+use rttx_proto::screen::{Attrs, Color, CursorShape, Line, PALETTE_CURSOR, Rgb, Size, Style};
 
 use crate::emulator::{Emulator, EventSink, Options, Output};
 use crate::render;
 
 /// Everything needed to rebuild a terminal exactly as it was.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 pub struct Checkpoint {
+    #[n(0)]
     size: Size,
     /// The normal screen with its scrollback.
+    #[n(1)]
+    #[cbor(default)]
     primary: Screen,
     /// The alternate screen. It has no rows unless it is shown: its contents
     /// are discarded whenever a program enters it.
+    #[n(2)]
+    #[cbor(default)]
     alternate: Screen,
     /// A full-screen program is showing the alternate screen.
+    #[n(3)]
+    #[cbor(default, skip_if = "is_default")]
     alternate_shown: bool,
-    modes: Vec<Mode>,
+    /// The modes that are on, a bit for each (see [`Mode`]).
+    #[n(4)]
+    #[cbor(default)]
+    modes: u32,
+    /// The modes the build that wrote the checkpoint knew of. A mode it
+    /// did not know is left as a new terminal has it.
+    #[n(5)]
+    #[cbor(default)]
+    modes_known: u32,
     /// Kitty keyboard protocol flags in effect.
+    #[n(6)]
+    #[cbor(default, skip_if = "is_default")]
     keyboard: u8,
-    cursor_shape: PenShape,
+    #[n(7)]
+    #[cbor(default, skip_if = "is_default", decode_with = "open")]
+    cursor_shape: CursorShape,
+    #[n(8)]
+    #[cbor(default, skip_if = "is_default")]
     cursor_blinking: bool,
+    #[n(9)]
     scroll_region: Option<(u32, Option<u32>)>,
+    #[n(10)]
     title: Option<String>,
+    #[n(11)]
+    #[cbor(default, skip_if = "is_default")]
     palette: Vec<(u16, Rgb)>,
     /// Bytes of an escape sequence the stream was in the middle of.
+    #[n(12)]
+    #[cbor(default, skip_if = "is_default", with = "minicbor::bytes")]
     unfinished: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 struct Screen {
     /// Scrollback first, then the visible rows.
+    #[n(0)]
+    #[cbor(default, skip_if = "is_default")]
     lines: Vec<Line>,
     /// Cells whose bookkeeping does not follow from the text of their row,
     /// as (index into `lines`, column, what is unusual).
+    #[n(1)]
+    #[cbor(default, skip_if = "is_default")]
     quirks: Vec<(u32, u16, Quirks)>,
+    #[n(2)]
+    #[cbor(default)]
     cursor: Pen,
+    #[n(3)]
+    #[cbor(default)]
     saved_cursor: Pen,
     /// Keyboard protocol flags the terminal reports when asked on this
     /// screen. They can differ from the ones in effect: the report reads the
     /// top of the screen's stack of pushed modes.
+    #[n(4)]
+    #[cbor(default, skip_if = "is_default")]
     keyboard_reported: u8,
 }
 
@@ -77,8 +121,9 @@ struct Screen {
 /// did not fit at the end of a row leaves a marker there, and resizing can
 /// leave continuation marks inside a row. The emulator treats such cells
 /// specially when it edits or reflows the row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Quirks(u8);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(transparent)]
+struct Quirks(#[n(0)] u8);
 
 impl Quirks {
     /// Marks the last column, left empty because a wide character wrapped.
@@ -141,47 +186,55 @@ impl Quirks {
 }
 
 /// A cursor with the attributes it writes with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 struct Pen {
+    #[n(0)]
+    #[cbor(default, skip_if = "is_default")]
     col: u16,
     /// Row from the top of the screen.
+    #[n(1)]
+    #[cbor(default, skip_if = "is_default")]
     row: u16,
     /// The cursor sits past the last column and wraps on the next character.
+    #[n(2)]
+    #[cbor(default, skip_if = "is_default")]
     pending_wrap: bool,
+    #[n(3)]
+    #[cbor(default, skip_if = "is_default")]
     style: Style,
+    #[n(4)]
     link: Option<String>,
     /// Which of the four character sets is the line-drawing set.
+    #[n(5)]
+    #[cbor(default, skip_if = "is_default")]
     line_drawing: [bool; 4],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum PenShape {
-    Block,
-    Underline,
-    Beam,
-    Hidden,
 }
 
 /// Terminal modes that survive a checkpoint. The alternate screen and the
 /// keyboard protocol are handled separately.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A checkpoint knows a mode by its number here, which therefore never
+/// changes and is never given to another mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 enum Mode {
-    ShowCursor,
-    AppCursor,
-    AppKeypad,
-    MouseClicks,
-    MouseDrag,
-    MouseMotion,
-    SgrMouse,
-    Utf8Mouse,
-    BracketedPaste,
-    FocusEvents,
-    LineWrap,
-    LineFeedNewLine,
-    Origin,
-    Insert,
-    AlternateScroll,
-    UrgencyHints,
+    ShowCursor = 0,
+    AppCursor = 1,
+    AppKeypad = 2,
+    MouseClicks = 3,
+    MouseDrag = 4,
+    MouseMotion = 5,
+    SgrMouse = 6,
+    Utf8Mouse = 7,
+    BracketedPaste = 8,
+    FocusEvents = 9,
+    LineWrap = 10,
+    LineFeedNewLine = 11,
+    Origin = 12,
+    Insert = 13,
+    AlternateScroll = 14,
+    UrgencyHints = 15,
 }
 
 impl Mode {
@@ -203,6 +256,11 @@ impl Mode {
         (Self::AlternateScroll, TermMode::ALTERNATE_SCROLL),
         (Self::UrgencyHints, TermMode::URGENCY_HINTS),
     ];
+
+    /// The bit that stands for the mode in a checkpoint.
+    const fn bit(self) -> u32 {
+        1 << self as u8
+    }
 
     fn apply(self, term: &mut Term<EventSink>, on: bool) {
         let private = |term: &mut Term<EventSink>, mode: NamedPrivateMode| {
@@ -279,14 +337,16 @@ impl Emulator {
             modes: Mode::ALL
                 .iter()
                 .filter(|(_, flag)| mode.contains(*flag))
-                .map(|(saved, _)| *saved)
-                .collect(),
+                .fold(0, |modes, (saved, _)| modes | saved.bit()),
+            modes_known: Mode::ALL
+                .iter()
+                .fold(0, |modes, (saved, _)| modes | saved.bit()),
             keyboard: keyboard_modes(mode).bits(),
             cursor_shape: match style.shape {
-                AnsiCursorShape::Block | AnsiCursorShape::HollowBlock => PenShape::Block,
-                AnsiCursorShape::Underline => PenShape::Underline,
-                AnsiCursorShape::Beam => PenShape::Beam,
-                AnsiCursorShape::Hidden => PenShape::Hidden,
+                AnsiCursorShape::Block | AnsiCursorShape::HollowBlock => CursorShape::Block,
+                AnsiCursorShape::Underline => CursorShape::Underline,
+                AnsiCursorShape::Beam => CursorShape::Beam,
+                AnsiCursorShape::Hidden => CursorShape::Hidden,
             },
             cursor_blinking: style.blinking,
             scroll_region: self
@@ -410,7 +470,10 @@ impl Emulator {
         // Modes and the scroll region move the cursor, so they come before
         // the cursors are placed.
         for (mode, flag) in Mode::ALL {
-            let on = checkpoint.modes.contains(&mode);
+            if checkpoint.modes_known & mode.bit() == 0 {
+                continue;
+            }
+            let on = checkpoint.modes & mode.bit() != 0;
             if on != term.mode().contains(flag) {
                 mode.apply(term, on);
             }
@@ -438,14 +501,17 @@ impl Emulator {
         }
         term.set_cursor_style(Some(CursorStyle {
             shape: match checkpoint.cursor_shape {
-                PenShape::Block => AnsiCursorShape::Block,
-                PenShape::Underline => AnsiCursorShape::Underline,
-                PenShape::Beam => AnsiCursorShape::Beam,
-                PenShape::Hidden => AnsiCursorShape::Hidden,
+                CursorShape::Block => AnsiCursorShape::Block,
+                CursorShape::Underline => AnsiCursorShape::Underline,
+                CursorShape::Beam => AnsiCursorShape::Beam,
+                CursorShape::Hidden => AnsiCursorShape::Hidden,
             },
             blinking: checkpoint.cursor_blinking,
         }));
-        for &(index, rgb) in &checkpoint.palette {
+        // What is on disk may be damaged: a colour of an entry that the
+        // palette does not have is left out.
+        let known = |&&(index, _): &&(u16, Rgb)| index <= PALETTE_CURSOR;
+        for &(index, rgb) in checkpoint.palette.iter().filter(known) {
             term.set_color(
                 usize::from(index),
                 AnsiRgb {
@@ -698,6 +764,8 @@ fn flags(attrs: Attrs) -> Flags {
 mod tests {
     use pretty_assertions::assert_eq;
 
+    use rttx_proto::cbor;
+
     use super::*;
 
     fn emulator(bytes: &[u8]) -> Emulator {
@@ -708,8 +776,8 @@ mod tests {
 
     fn round_trip(emulator: &mut Emulator) -> Emulator {
         let (checkpoint, _) = emulator.checkpoint();
-        let bytes = postcard::to_stdvec(&checkpoint).unwrap();
-        let checkpoint: Checkpoint = postcard::from_bytes(&bytes).unwrap();
+        let bytes = cbor::to_vec(&checkpoint).unwrap();
+        let checkpoint: Checkpoint = cbor::from_slice(&bytes).unwrap().unwrap();
         Emulator::restore(&checkpoint, Options::default())
     }
 
@@ -732,6 +800,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_mode_the_writer_of_a_checkpoint_did_not_know_is_left_as_a_new_terminal_has_it() {
+        // Line wrap is on in a new terminal and insert mode is off. A build
+        // that knew neither wrote nothing about them.
+        let mut original = emulator(b"\x1b[?2004h");
+        let (mut checkpoint, _) = original.checkpoint();
+        let unknown = Mode::LineWrap.bit() | Mode::Insert.bit();
+        checkpoint.modes &= !unknown;
+        checkpoint.modes_known &= !unknown;
+        let restored = Emulator::restore(&checkpoint, Options::default());
+        let mode = *restored.term.mode();
+        assert!(mode.contains(TermMode::LINE_WRAP));
+        assert!(!mode.contains(TermMode::INSERT));
+        assert!(mode.contains(TermMode::BRACKETED_PASTE));
+
+        // And one that says nothing about modes at all changes none.
+        checkpoint.modes = 0;
+        checkpoint.modes_known = 0;
+        let restored = Emulator::restore(&checkpoint, Options::default());
+        assert_eq!(
+            *restored.term.mode(),
+            *emulator(b"").term.mode(),
+            "the modes of a new terminal"
+        );
     }
 
     #[test]

@@ -22,9 +22,9 @@ rttx-term = { path = "crates/rttx-term" }
 alacritty_terminal = "0.26"
 
 # Serialization and wire format.
-bitflags = { version = "2", features = ["serde"] }
+bitflags = "2"
 bytes = "1"
-postcard = { version = "1", default-features = false, features = ["use-std"] }
+minicbor = { version = "2", features = ["derive", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"

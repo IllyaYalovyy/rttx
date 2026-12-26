@@ -348,7 +348,7 @@ impl App {
             .add(settings::item(
                 "Light or dark",
                 widget::dropdown(THEME_NAMES.as_slice(), theme, |index| {
-                    Message::Change(Change::Theme(THEMES[index.min(THEMES.len() - 1)]))
+                    Message::Change(Change::Theme(THEMES[index.min(THEMES.len() - 1)].clone()))
                 }),
             ))
             .add(settings::item(

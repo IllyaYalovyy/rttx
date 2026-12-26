@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use rttx_proto::codec::Codec;
+use rttx_proto::codec::{Codec, Incoming, Outgoing};
 use rttx_proto::ids::PaneId;
 use rttx_proto::input::Input;
-use rttx_proto::message::{ClientMessage, Error, Event, Hello, Request, Response, ServerMessage};
-use rttx_proto::{MAGIC, PROTOCOL_VERSION};
+use rttx_proto::message::{ClientMessage, Error, Event, Request, Response, ServerMessage};
+use rttx_proto::{Hello, PROTOCOL_VERSION};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
@@ -317,17 +317,19 @@ impl Task {
             let outgoing = tokio::select! {
                 incoming = wire.reader.next() => {
                     match incoming {
-                        Some(Ok(ServerMessage::Response { id, result })) => {
+                        Some(Ok(Incoming::Message(ServerMessage::Response { id, result }))) => {
                             if let Some(reply) = waiting.remove(&id) {
                                 let _ = reply.send(result.map_err(LinkError::Server));
                             }
                         }
-                        Some(Ok(ServerMessage::Event(event))) => {
+                        Some(Ok(Incoming::Message(ServerMessage::Event(event)))) => {
                             if self.events.send(LinkEvent::Server(event)).is_err() {
                                 return End::Closed;
                             }
                         }
-                        Some(Ok(ServerMessage::Hello(_))) => {}
+                        // What a newer server says that this build does not
+                        // know is not for it. What it must know, it asked for.
+                        Some(Ok(Incoming::Unknown | Incoming::Hello(_) | Incoming::Replace)) => {}
                         Some(Err(error)) => return End::Lost(error.to_string()),
                         None => return End::Lost(wire.ending().await.1),
                     }
@@ -340,11 +342,11 @@ impl Task {
                     Some(Command::Request(request, reply)) => {
                         requests = requests.wrapping_add(1);
                         waiting.insert(requests, reply);
-                        ClientMessage::Request { id: requests, request }
+                        ClientMessage::request(requests, request)
                     }
                 },
             };
-            if let Err(error) = wire.writer.send(&outgoing).await {
+            if let Err(error) = wire.writer.send(Outgoing::Message(&outgoing)).await {
                 return End::Lost(error.to_string());
             }
         }
@@ -401,7 +403,7 @@ async fn connect(
                     report(State::Updating);
                     replaced = true;
                     wire.writer
-                        .send(&ClientMessage::Replace)
+                        .send(Outgoing::Replace)
                         .await
                         .map_err(|error| End::Lost(error.to_string()))?;
                     // The server closes the connection when it has made way.
@@ -462,20 +464,19 @@ async fn dial(
         errors,
     };
 
-    let ours = ClientMessage::Hello(Hello {
-        magic: MAGIC,
+    let ours = Hello {
         protocol: PROTOCOL_VERSION,
         build: env!("CARGO_PKG_VERSION").to_owned(),
         name: identity.name.clone(),
         id: identity.id,
-    });
+    };
     let introductions = async {
         // A command that ends at once fails the write; why is told below.
-        let _ = wire.writer.send(&ours).await;
+        let _ = wire.writer.send(Outgoing::Hello(&ours)).await;
         wire.reader.next().await
     };
     match tokio::time::timeout(DIAL_TIMEOUT, introductions).await {
-        Ok(Some(Ok(ServerMessage::Hello(hello)))) => Ok((wire, hello)),
+        Ok(Some(Ok(Incoming::Hello(hello)))) => Ok((wire, hello)),
         Ok(Some(Ok(_))) => Err(DialError::Failed(
             "The server did not introduce itself.".to_owned(),
         )),

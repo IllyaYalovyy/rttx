@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::hosts::Host;
-use crate::store::{self, StoreError};
+use crate::store::{self, StoreError, Unknown};
 
 /// A directory the user visits often.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,9 @@ pub struct Place {
     /// Tags of the hosts the place exists on; empty means every host.
     #[serde(default)]
     pub host_tags: Vec<String>,
+    /// What the file says about the place that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Place {
@@ -38,6 +41,7 @@ impl Place {
             name: name.into(),
             path: path.into(),
             host_tags: Vec::new(),
+            unknown: Unknown::default(),
         }
     }
 
@@ -49,7 +53,7 @@ impl Place {
 }
 
 /// What happens when a command is chosen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunMode {
     /// Type the command into the focused pane and press Enter.
@@ -59,6 +63,10 @@ pub enum RunMode {
     Insert,
     /// Open a new pane and run the command there.
     RunInNewPane,
+    /// A way this build does not know, as the file names it. The command
+    /// is run as with [`RunMode::Run`], and the name is kept.
+    #[serde(untagged)]
+    Other(String),
 }
 
 /// A value the user supplies when running a command.
@@ -75,6 +83,9 @@ pub struct Parameter {
     /// Values to choose from; empty means free text.
     #[serde(default)]
     pub choices: Vec<String>,
+    /// What the file says about the value that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Parameter {
@@ -115,6 +126,9 @@ pub struct Command {
     /// Keys typed after the leader key to choose the command, such as `g s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
+    /// What the file says about the command that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Command {
@@ -130,6 +144,7 @@ impl Command {
             labels: Vec::new(),
             parameters: Vec::new(),
             shortcut: None,
+            unknown: Unknown::default(),
         }
     }
 
@@ -325,6 +340,9 @@ pub struct Library {
     /// The commands in display order.
     #[serde(default)]
     pub commands: Vec<Command>,
+    /// What the file holds besides that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Library {
@@ -524,6 +542,7 @@ mod tests {
             description: "Target environment".to_owned(),
             default: Some("staging".to_owned()),
             choices: vec!["staging".to_owned(), "prod".to_owned()],
+            unknown: Unknown::default(),
         };
         let unused = Parameter::bare("unused");
         let command = Command {
@@ -638,6 +657,7 @@ mod tests {
                 },
                 Command::new("Git log", "git log --oneline"),
             ],
+            unknown: Unknown::default(),
         }
     }
 
@@ -726,6 +746,7 @@ mod tests {
                 description: "Where to".to_owned(),
                 default: Some("staging".to_owned()),
                 choices: tags(&["staging", "prod"]),
+                unknown: Unknown::default(),
             },
         ];
         library.commands[3].body = "line one\nline 'two' \"quoted\" \\ back\n".to_owned();
@@ -759,6 +780,96 @@ mod tests {
         assert_eq!(command.shortcut, None);
         assert_eq!(command.parameters, vec![Parameter::bare("dir")]);
         assert!(!command.id.is_nil());
+    }
+
+    /// `library.toml` as the first build wrote it. This text is never
+    /// changed: every later build has to read it as this one does.
+    const KEPT: &str = r#"[[places]]
+id = "01900000-0000-7000-8000-000000000001"
+name = "Logs"
+path = "/var/log"
+host_tags = ["prod"]
+
+[[commands]]
+id = "01900000-0000-7000-8000-000000000002"
+title = "Deploy"
+body = "deploy {{service}} --to {{env}}"
+description = "Ship it"
+run_mode = "run-in-new-pane"
+host_tags = ["prod"]
+labels = ["ops"]
+shortcut = "d p"
+
+[[commands.parameters]]
+name = "env"
+description = "Where to"
+default = "staging"
+choices = [
+    "staging",
+    "prod",
+]
+"#;
+
+    fn kept() -> Library {
+        Library {
+            places: vec![Place {
+                id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
+                name: "Logs".to_owned(),
+                path: "/var/log".to_owned(),
+                host_tags: tags(&["prod"]),
+                unknown: Unknown::default(),
+            }],
+            commands: vec![Command {
+                id: "01900000-0000-7000-8000-000000000002".parse().unwrap(),
+                description: "Ship it".to_owned(),
+                run_mode: RunMode::RunInNewPane,
+                host_tags: tags(&["prod"]),
+                labels: tags(&["ops"]),
+                parameters: vec![Parameter {
+                    name: "env".to_owned(),
+                    description: "Where to".to_owned(),
+                    default: Some("staging".to_owned()),
+                    choices: tags(&["staging", "prod"]),
+                    unknown: Unknown::default(),
+                }],
+                shortcut: Some("d p".to_owned()),
+                ..Command::new("Deploy", "deploy {{service}} --to {{env}}")
+            }],
+            unknown: Unknown::default(),
+        }
+    }
+
+    #[test]
+    fn a_library_of_an_older_build_is_read() {
+        assert_eq!(toml::from_str::<Library>(KEPT).unwrap(), kept());
+        assert_eq!(toml::to_string_pretty(&kept()).unwrap(), KEPT);
+    }
+
+    #[test]
+    fn nothing_of_a_library_of_a_newer_build_is_lost_when_it_is_saved() {
+        let newer = KEPT
+            .replace(
+                "[[places]]",
+                "format_note = \"written by a later rttx\"\n\n[sync]\nurl = \"https://example.org\"\n\n[[snippets]]\ntext = \"x\"\n\n[[places]]\nicon = \"folder\"",
+            )
+            .replace("run_mode = \"run-in-new-pane\"", "run_mode = \"run-in-new-tab\"\nconfirm = true")
+            .replace("name = \"env\"", "name = \"env\"\nsecret = false")
+            + "\n[commands.parameters.check]\npattern = \"^[a-z]+$\"\n\n[commands.schedule]\nevery = \"1h\"\n";
+        let library: Library = store::testing::assert_toml_is_kept(&newer);
+
+        // What this build knows is as it was.
+        let mut known = library.clone();
+        known.unknown = Unknown::default();
+        known.places[0].unknown = Unknown::default();
+        known.commands[0].unknown = Unknown::default();
+        known.commands[0].parameters[0].unknown = Unknown::default();
+        known.commands[0].run_mode = RunMode::RunInNewPane;
+        assert_eq!(known, kept());
+        // A way to run that this build does not know runs in the pane.
+        assert_eq!(
+            library.commands[0].run_mode,
+            RunMode::Other("run-in-new-tab".to_owned())
+        );
     }
 
     #[test]

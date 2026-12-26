@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, StoreError};
+use crate::store::{self, StoreError, Unknown};
 
 /// Stable identifier of a host.
 ///
@@ -130,7 +130,30 @@ pub enum HostKind {
         /// Host to connect through, as for `ssh -J`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         jump: Option<String>,
+        /// What the file says about the connection that this build does
+        /// not know.
+        #[serde(flatten)]
+        unknown: Unknown,
     },
+    /// A way to reach a host that this build does not know, as the file
+    /// describes it. The host is listed and cannot be connected to; what
+    /// the file says is kept.
+    #[serde(untagged)]
+    Other(Unknown),
+}
+
+impl HostKind {
+    /// A computer reached with `ssh` at `destination`, with nothing else
+    /// said about the connection.
+    pub fn ssh(destination: impl Into<String>) -> Self {
+        Self::Ssh {
+            destination: destination.into(),
+            port: None,
+            identity_file: None,
+            jump: None,
+            unknown: Unknown::default(),
+        }
+    }
 }
 
 /// One entry of the host list.
@@ -145,6 +168,9 @@ pub struct Host {
     /// Labels that decide which places and commands are offered on the host.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// What the file says about the host that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Host {
@@ -155,6 +181,7 @@ impl Host {
             name: "This computer".to_owned(),
             kind: HostKind::Local,
             tags: Vec::new(),
+            unknown: Unknown::default(),
         }
     }
 }
@@ -165,12 +192,16 @@ pub struct Hosts {
     /// The hosts in display order.
     #[serde(default)]
     pub hosts: Vec<Host>,
+    /// What the file holds besides that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Default for Hosts {
     fn default() -> Self {
         Self {
             hosts: vec![Host::local()],
+            unknown: Unknown::default(),
         }
     }
 }
@@ -233,6 +264,7 @@ impl Hosts {
             name: name.trim().to_owned(),
             kind,
             tags: Vec::new(),
+            unknown: Unknown::default(),
         });
         key
     }
@@ -253,6 +285,9 @@ pub enum SshArgsError {
     /// The host is not reached over ssh.
     #[error("host {0} is not reached over ssh")]
     NotSsh(HostKey),
+    /// The host is reached in a way this build does not know.
+    #[error("this version of rttx does not know how host {0} is reached; a newer one set it up")]
+    UnknownKind(HostKey),
     /// The destination is empty or would not be taken as one by `ssh`.
     #[error(
         "ssh destination {0:?} must not be empty, start with '-' or contain spaces or control characters"
@@ -279,14 +314,16 @@ pub enum SshArgsError {
 /// empty, starts with `-` or contains whitespace or control characters:
 /// `ssh` would read such a value as an option or as several arguments.
 pub fn ssh_args(host: &Host, runtime_dir: &Path) -> Result<Vec<String>, SshArgsError> {
-    let HostKind::Ssh {
-        destination,
-        port,
-        identity_file,
-        jump,
-    } = &host.kind
-    else {
-        return Err(SshArgsError::NotSsh(host.key.clone()));
+    let (destination, port, identity_file, jump) = match &host.kind {
+        HostKind::Ssh {
+            destination,
+            port,
+            identity_file,
+            jump,
+            unknown: _,
+        } => (destination, port, identity_file, jump),
+        HostKind::Local => return Err(SshArgsError::NotSsh(host.key.clone())),
+        HostKind::Other(_) => return Err(SshArgsError::UnknownKind(host.key.clone())),
     };
     if !is_safe_destination(destination) {
         return Err(SshArgsError::UnsafeDestination(destination.clone()));
@@ -359,12 +396,7 @@ mod tests {
     }
 
     fn ssh(destination: &str) -> HostKind {
-        HostKind::Ssh {
-            destination: destination.to_owned(),
-            port: None,
-            identity_file: None,
-            jump: None,
-        }
+        HostKind::ssh(destination)
     }
 
     fn ssh_host(kind: HostKind) -> Host {
@@ -373,6 +405,7 @@ mod tests {
             name: "Remote".to_owned(),
             kind,
             tags: Vec::new(),
+            unknown: Unknown::default(),
         }
     }
 
@@ -474,6 +507,7 @@ mod tests {
                 port: Some(2222),
                 identity_file: Some(PathBuf::from("/home/u/.ssh/id_build")),
                 jump: Some("bastion".to_owned()),
+                unknown: Unknown::default(),
             },
         );
         hosts.get_mut(&added).unwrap().tags = vec!["ci".to_owned(), "linux".to_owned()];
@@ -508,8 +542,101 @@ mod tests {
                 port: Some(22),
                 identity_file: None,
                 jump: None,
+                unknown: Unknown::default(),
             }
         );
+    }
+
+    /// `hosts.toml` as the first build wrote it. This text is never
+    /// changed: every later build has to read it as this one does.
+    const KEPT: &str = r#"[[hosts]]
+key = "local"
+name = "This computer"
+tags = []
+
+[hosts.kind]
+type = "local"
+
+[[hosts]]
+key = "build-box"
+name = "Build box"
+tags = [
+    "ci",
+    "linux",
+]
+
+[hosts.kind]
+type = "ssh"
+destination = "ci@build.example.com"
+port = 2222
+identity_file = "/home/u/.ssh/id_build"
+jump = "bastion"
+"#;
+
+    fn kept() -> Hosts {
+        let mut hosts = Hosts::default();
+        let added = hosts.add(
+            "Build box",
+            HostKind::Ssh {
+                destination: "ci@build.example.com".to_owned(),
+                port: Some(2222),
+                identity_file: Some(PathBuf::from("/home/u/.ssh/id_build")),
+                jump: Some("bastion".to_owned()),
+                unknown: Unknown::default(),
+            },
+        );
+        hosts.get_mut(&added).unwrap().tags = vec!["ci".to_owned(), "linux".to_owned()];
+        hosts
+    }
+
+    #[test]
+    fn a_list_of_an_older_build_is_read() {
+        assert_eq!(toml::from_str::<Hosts>(KEPT).unwrap(), kept());
+        assert_eq!(toml::to_string_pretty(&kept()).unwrap(), KEPT);
+    }
+
+    #[test]
+    fn nothing_of_a_list_of_a_newer_build_is_lost_when_it_is_saved() {
+        let newer = KEPT
+            .replace(
+                "[[hosts]]\nkey = \"local\"",
+                "order = \"by-name\"\n\n[groups]\nwork = [\"build-box\"]\n\n[[hosts]]\nkey = \"local\"\ncolour = \"green\"",
+            )
+            .replace("jump = \"bastion\"", "jump = \"bastion\"\ncompression = true")
+            + r#"
+[hosts.kind.forward]
+agent = true
+
+[hosts.wake]
+mac = "00:11:22:33:44:55"
+
+[[hosts]]
+key = "pod"
+name = "A container"
+
+[hosts.kind]
+type = "kubectl"
+context = "prod"
+pod = "shell-0"
+"#;
+        let mut hosts: Hosts = store::testing::assert_toml_is_kept(&newer);
+
+        // A host reached in a way this build does not know is listed, and
+        // nothing is made of it.
+        let pod = hosts.hosts.pop().unwrap();
+        assert_eq!(pod.name, "A container");
+        assert!(matches!(pod.kind, HostKind::Other(_)));
+        assert_eq!(
+            ssh_args(&pod, Path::new("/run")),
+            Err(SshArgsError::UnknownKind(key("pod")))
+        );
+        // The hosts this build knows are reached as before.
+        let args = |hosts: &Hosts| ssh_args(&hosts.hosts[1], Path::new("/run")).unwrap();
+        assert_eq!(args(&hosts), args(&kept()));
+        // Tidying the list, as loading does, keeps what is not known too.
+        let before = toml::to_string_pretty(&hosts).unwrap();
+        hosts.normalize();
+        assert_eq!(toml::to_string_pretty(&hosts).unwrap(), before);
     }
 
     #[test]
@@ -545,6 +672,7 @@ mod tests {
                 renamed_local,
                 ssh_host(ssh("second")),
             ],
+            unknown: Unknown::default(),
         };
         hosts.normalize();
 
@@ -589,6 +717,7 @@ mod tests {
             port: Some(2200),
             identity_file: Some(PathBuf::from("/keys/id")),
             jump: Some("me@bastion:2222".to_owned()),
+            unknown: Unknown::default(),
         });
         let args = ssh_args(&host, Path::new("/run")).unwrap();
         assert_eq!(
@@ -631,6 +760,7 @@ mod tests {
             port: None,
             identity_file: None,
             jump: Some("-oProxyCommand=evil".to_owned()),
+            unknown: Unknown::default(),
         });
         assert_eq!(
             ssh_args(&host, Path::new("/run")),

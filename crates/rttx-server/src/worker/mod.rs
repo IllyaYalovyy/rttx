@@ -5,6 +5,7 @@
 //! client and passes messages between them.
 
 mod client;
+mod config;
 mod pane;
 mod rerun;
 mod shell;
@@ -20,6 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rttx_proto::ids::{ClientId, PaneId};
 use rttx_proto::message::{Event, PaneInfo, ServerConfig, ServerMessage, StopReason};
+
+use self::config::Config;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -69,7 +72,7 @@ struct Peer {
 pub(crate) struct Shared {
     pub(crate) paths: Paths,
     pub(crate) started_ms: u64,
-    config: RefCell<ServerConfig>,
+    config: RefCell<Config>,
     panes: RefCell<BTreeMap<PaneId, Entry>>,
     clients: RefCell<HashMap<ClientId, Peer>>,
     serial: Cell<u64>,
@@ -85,10 +88,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     fn new(paths: Paths) -> Self {
-        let config = std::fs::read(paths.config())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let config = Config::load(&paths.config());
         Self {
             paths,
             started_ms: now_ms(),
@@ -104,13 +104,14 @@ impl Shared {
     }
 
     /// The server's settings.
-    pub(crate) fn config(&self) -> ServerConfig {
+    pub(crate) fn config(&self) -> Config {
         self.config.borrow().clone()
     }
 
-    /// Replaces and saves the server's settings.
-    pub(crate) fn set_config(&self, config: ServerConfig) -> io::Result<()> {
-        std::fs::write(self.paths.config(), serde_json::to_vec_pretty(&config)?)?;
+    /// Changes the settings a client names, and saves them.
+    pub(crate) fn set_config(&self, change: ServerConfig) -> io::Result<()> {
+        let config = self.config.borrow().with(change);
+        config.save(&self.paths.config())?;
         *self.config.borrow_mut() = config;
         Ok(())
     }
@@ -316,7 +317,7 @@ impl Shared {
             Stop::Signal | Stop::KeeperGone => (None, None),
         };
         if let Some(reason) = reason {
-            self.broadcast(&Event::Stopping(reason));
+            self.broadcast(&Event::Stopping(Some(reason)));
             tokio::time::sleep(FAREWELL).await;
         }
         if matches!(order, Some(ToKeeper::Stop)) {

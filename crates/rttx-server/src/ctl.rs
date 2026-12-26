@@ -6,10 +6,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use rttx_proto::message::{
-    ClientMessage, Hello, PaneInfo, PaneStatus, Request, Response, ServerMessage,
-};
-use rttx_proto::{MAGIC, PROTOCOL_VERSION};
+use rttx_proto::codec::{self, Incoming, Outgoing};
+use rttx_proto::message::{ClientMessage, PaneInfo, PaneStatus, Request, Response, ServerMessage};
+use rttx_proto::{Hello, PROTOCOL_VERSION};
 use uuid::Uuid;
 
 use crate::paths::Paths;
@@ -53,16 +52,19 @@ pub(crate) fn stop(paths: &Paths, close_panes: bool) -> io::Result<()> {
 /// One line about a pane.
 fn describe(pane: &PaneInfo) -> String {
     let status = match &pane.status {
-        PaneStatus::Running { pid } => format!("running, pid {pid}"),
-        PaneStatus::Exited {
+        Some(PaneStatus::Running { pid }) => format!("running, pid {pid}"),
+        Some(PaneStatus::Exited {
             code: Some(code), ..
-        } => format!("exited with code {code}"),
-        PaneStatus::Exited {
+        }) => format!("exited with code {code}"),
+        Some(PaneStatus::Exited {
             signal: Some(signal),
             ..
-        } => format!("ended by signal {signal}"),
-        PaneStatus::Exited { .. } => "exited".to_owned(),
-        PaneStatus::Failed(reason) => format!("failed: {reason}"),
+        }) => format!("ended by signal {signal}"),
+        Some(PaneStatus::Exited { .. }) => "exited".to_owned(),
+        Some(PaneStatus::Failed(reason)) => format!("failed: {reason}"),
+        // The control command and the server are one executable, but the
+        // server may have been replaced since this one was installed.
+        None => "in a state this version does not know".to_owned(),
     };
     let holder = pane
         .holder
@@ -96,18 +98,15 @@ impl Server {
             stream,
             requests: 0,
         };
-        server.send(&ClientMessage::Hello(Hello {
-            magic: MAGIC,
+        server.send(Outgoing::Hello(&Hello {
             protocol: PROTOCOL_VERSION,
             build: env!("CARGO_PKG_VERSION").to_owned(),
             name: "rttx-server".to_owned(),
             id: Uuid::now_v7(),
         }))?;
         match server.read()? {
-            Some(ServerMessage::Hello(hello)) if hello.protocol == PROTOCOL_VERSION => {
-                Ok(Some(server))
-            }
-            Some(ServerMessage::Hello(hello)) => Err(io::Error::other(format!(
+            Some(Incoming::Hello(hello)) if hello.protocol == PROTOCOL_VERSION => Ok(Some(server)),
+            Some(Incoming::Hello(hello)) => Err(io::Error::other(format!(
                 "the running server is version {} and speaks another protocol",
                 hello.build
             ))),
@@ -115,37 +114,35 @@ impl Server {
         }
     }
 
-    fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
-        let bytes = rttx_proto::codec::encode(message).map_err(io::Error::other)?;
+    fn send(&mut self, message: Outgoing<'_, ClientMessage>) -> io::Result<()> {
+        let bytes = codec::encode(message).map_err(io::Error::other)?;
         self.stream.write_all(&bytes)
     }
 
     /// The next message, or `None` once the server has closed the connection.
-    fn read(&mut self) -> io::Result<Option<ServerMessage>> {
-        let mut len = [0; 4];
-        match self.stream.read_exact(&mut len) {
+    fn read(&mut self) -> io::Result<Option<Incoming<ServerMessage>>> {
+        let mut header = [0; codec::HEADER_LEN];
+        match self.stream.read_exact(&mut header) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
             Err(error) => return Err(error),
         }
-        let mut payload = vec![0; u32::from_le_bytes(len) as usize];
-        self.stream.read_exact(&mut payload)?;
-        postcard::from_bytes(&payload)
-            .map(Some)
-            .map_err(io::Error::other)
+        let mut body = vec![0; codec::body_len(header).map_err(io::Error::other)?];
+        self.stream.read_exact(&mut body)?;
+        codec::decode(&body).map(Some).map_err(io::Error::other)
     }
 
     /// Sends a request and waits for its answer, skipping what else arrives.
     fn ask(&mut self, request: Request) -> io::Result<Response> {
         self.requests += 1;
         let id = self.requests;
-        self.send(&ClientMessage::Request { id, request })?;
+        self.send(Outgoing::Message(&ClientMessage::request(id, request)))?;
         loop {
             match self.read()? {
-                Some(ServerMessage::Response {
+                Some(Incoming::Message(ServerMessage::Response {
                     id: answered,
                     result,
-                }) if answered == id => {
+                })) if answered == id => {
                     return result.map_err(io::Error::other);
                 }
                 Some(_) => {}

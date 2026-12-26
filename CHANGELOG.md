@@ -34,6 +34,12 @@ settings, sessions and servers start fresh.
   in it is writing, has written something unread, or rang.
 - **Sizes that stay.** A pane keeps its size while no client shows it, and
   the window opens as large as it was.
+- **Made to grow.** The protocol and every file are read by older and
+  newer versions than the one that wrote them, so a client and a server
+  need not be updated together, an update keeps the panes with their
+  scrollback, and nothing is converted on the way. What a version does not
+  know in a message it passes over, and in a file it leaves in place; a
+  file it cannot read at all is set aside, never written over.
 
 ### Not there yet
 

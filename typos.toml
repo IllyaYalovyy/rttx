@@ -1,6 +1,10 @@
 [files]
 extend-exclude = ["Cargo.lock", "*.snap", "target/"]
 
+[default]
+# Bytes kept in tests, written in hexadecimal.
+extend-ignore-re = ["\\b[0-9a-f]{16,}\\b"]
+
 [default.extend-words]
 # Terminal control names that look like typos.
 hts = "hts"

@@ -11,12 +11,11 @@ publish.workspace = true
 
 [dependencies]
 alacritty_terminal.workspace = true
+minicbor.workspace = true
 rttx-proto.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-postcard.workspace = true
 pretty_assertions.workspace = true
 proptest.workspace = true
 

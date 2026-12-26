@@ -1,17 +1,18 @@
 //! Preferences, stored as the TOML document `settings.toml`.
 //!
-//! Every key is optional: a missing key takes its default and an unknown
-//! key is ignored, so a file written by another version still loads.
+//! Every key is optional: a missing key takes its default, and a key or a
+//! choice this build does not know is kept as it is, so a file written by
+//! another version loads and loses nothing when it is saved (see
+//! [`crate::store`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rttx_proto::message::RerunRule;
 use serde::{Deserialize, Serialize};
 
 use crate::hosts::HostKey;
 use crate::keymap::{DEFAULT_LEADER, Keymap, KeymapError};
-use crate::store::{self, StoreError};
+use crate::store::{self, StoreError, Unknown};
 
 /// Smallest font size, in points, that [`Settings::normalize`] allows.
 pub const MIN_FONT_SIZE: f32 = 6.0;
@@ -21,7 +22,7 @@ pub const MAX_FONT_SIZE: f32 = 72.0;
 pub const DEFAULT_FONT_SIZE: f32 = 12.0;
 
 /// Whether the application looks light or dark.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     /// Follow the desktop's setting.
@@ -31,11 +32,46 @@ pub enum ThemeChoice {
     Light,
     /// Always dark.
     Dark,
+    /// A choice this build does not know, as the file names it. The
+    /// desktop's setting is followed, and the name is kept.
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// A command that a host starts again in a pane restored after a reboot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RerunRule {
+    /// Regular expression the interrupted command line must match.
+    pub pattern: String,
+    /// What to run instead; `$0`, `$1`, ... refer to the match.
+    pub command: String,
+    /// What the file says about the rule that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+impl RerunRule {
+    /// A rule that runs `command` for a command line matching `pattern`.
+    pub fn new(pattern: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            command: command.into(),
+            unknown: Unknown::default(),
+        }
+    }
+
+    /// The rule as a server is told it.
+    pub fn to_wire(&self) -> rttx_proto::message::RerunRule {
+        rttx_proto::message::RerunRule {
+            pattern: self.pattern.clone(),
+            command: self.command.clone(),
+        }
+    }
 }
 
 /// When a paste asks for confirmation first (see
 /// [`crate::clipboard::paste_needs_confirmation`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PasteGuard {
     /// Check pastes at all.
@@ -45,6 +81,9 @@ pub struct PasteGuard {
     pub multiline: bool,
     /// Ask before pasting more than this many bytes.
     pub max_bytes: usize,
+    /// What the file says about pasting that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Default for PasteGuard {
@@ -53,6 +92,7 @@ impl Default for PasteGuard {
             enabled: true,
             multiline: true,
             max_bytes: 2000,
+            unknown: Unknown::default(),
         }
     }
 }
@@ -115,6 +155,9 @@ pub struct Settings {
     /// Which commands a host starts again in a pane restored after a
     /// reboot; the first matching rule wins.
     pub rerun_rules: Vec<RerunRule>,
+    /// What the file holds besides that this build does not know.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Default for Settings {
@@ -143,10 +186,8 @@ impl Default for Settings {
             default_directory: None,
             leader: DEFAULT_LEADER.to_owned(),
             bindings: BTreeMap::new(),
-            rerun_rules: vec![RerunRule {
-                pattern: r"^claude(\s.*)?$".to_owned(),
-                command: "claude --continue".to_owned(),
-            }],
+            rerun_rules: vec![RerunRule::new(r"^claude(\s.*)?$", "claude --continue")],
+            unknown: Unknown::default(),
         }
     }
 }
@@ -229,6 +270,7 @@ mod tests {
                 enabled: true,
                 multiline: true,
                 max_bytes: 2000,
+                unknown: Unknown::default(),
             }
         );
         assert!(settings.confirm_close_running);
@@ -239,10 +281,7 @@ mod tests {
         assert_eq!(settings.bindings, BTreeMap::new());
         assert_eq!(
             settings.rerun_rules,
-            vec![RerunRule {
-                pattern: r"^claude(\s.*)?$".to_owned(),
-                command: "claude --continue".to_owned(),
-            }]
+            vec![RerunRule::new(r"^claude(\s.*)?$", "claude --continue")]
         );
     }
 
@@ -288,8 +327,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_ignored() {
-        let settings = parse(
+    fn unknown_keys_do_not_get_in_the_way_of_the_known_ones() {
+        let mut settings = parse(
             r#"
             from_a_newer_version = true
             scrollback_lines = 500
@@ -302,6 +341,10 @@ mod tests {
             enabled = false
             "#,
         );
+        assert!(!settings.unknown.is_empty());
+        assert!(!settings.paste_guard.unknown.is_empty());
+        settings.unknown = Unknown::default();
+        settings.paste_guard.unknown = Unknown::default();
         let expected = Settings {
             scrollback_lines: 500,
             paste_guard: PasteGuard {
@@ -316,7 +359,7 @@ mod tests {
     #[test]
     fn a_value_of_the_wrong_type_is_an_error() {
         assert!(toml::from_str::<Settings>("font_size = \"big\"").is_err());
-        assert!(toml::from_str::<Settings>("theme = \"sepia\"").is_err());
+        assert!(toml::from_str::<Settings>("theme = 5").is_err());
         assert!(toml::from_str::<Settings>("default_host = \"Not A Key\"").is_err());
     }
 
@@ -342,6 +385,7 @@ mod tests {
                 enabled: false,
                 multiline: false,
                 max_bytes: 1,
+                unknown: Unknown::default(),
             },
             confirm_close_running: false,
             min_pane_columns: 20,
@@ -351,14 +395,8 @@ mod tests {
                 ("Ctrl+Shift+T".to_owned(), "none".to_owned()),
             ]),
             rerun_rules: vec![
-                RerunRule {
-                    pattern: r#"^vim\s+"(.+)"$"#.to_owned(),
-                    command: "vim $1".to_owned(),
-                },
-                RerunRule {
-                    pattern: "^htop$".to_owned(),
-                    command: "$0".to_owned(),
-                },
+                RerunRule::new(r#"^vim\s+"(.+)"$"#, "vim $1"),
+                RerunRule::new("^htop$", "$0"),
             ],
             ..Settings::default()
         };
@@ -366,6 +404,97 @@ mod tests {
         let path = dir.path().join("settings.toml");
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
+    }
+
+    /// `settings.toml` as the first build wrote it. This text is never
+    /// changed: every later build has to read it as this one does.
+    const KEPT: &str = r#"font_family = "Fira Code"
+font_size = 14.5
+theme = "dark"
+color_scheme_dark = "Rttx Nightfall"
+color_scheme_light = "Rttx Daybreak"
+scrollback_lines = 5000
+scroll_on_keystroke = true
+scroll_on_output = false
+audible_bell = false
+visual_bell = true
+notify_on_command_finish = true
+notify_min_seconds = 10
+copy_on_select = true
+trim_trailing_whitespace_on_copy = true
+osc52_clipboard_write = true
+confirm_close_running = true
+min_pane_columns = 40
+min_pane_rows = 8
+default_host = "local"
+default_directory = "~/src"
+leader = "Ctrl+;"
+
+[paste_guard]
+enabled = true
+multiline = false
+max_bytes = 2000
+
+[bindings]
+"Ctrl+Q" = "quit"
+
+[[rerun_rules]]
+pattern = '^claude(\s.*)?$'
+command = "claude --continue"
+"#;
+
+    fn kept() -> Settings {
+        Settings {
+            font_family: "Fira Code".to_owned(),
+            font_size: 14.5,
+            theme: ThemeChoice::Dark,
+            scrollback_lines: 5000,
+            copy_on_select: true,
+            paste_guard: PasteGuard {
+                multiline: false,
+                ..PasteGuard::default()
+            },
+            default_directory: Some("~/src".to_owned()),
+            bindings: BTreeMap::from([("Ctrl+Q".to_owned(), "quit".to_owned())]),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn preferences_of_an_older_build_are_read() {
+        assert_eq!(toml::from_str::<Settings>(KEPT).unwrap(), kept());
+        assert_eq!(toml::to_string_pretty(&kept()).unwrap(), KEPT);
+    }
+
+    #[test]
+    fn nothing_of_preferences_of_a_newer_build_is_lost_when_they_are_saved() {
+        let newer = KEPT
+            .replace("theme = \"dark\"", "theme = \"sepia\"\nligatures = true")
+            .replace("max_bytes = 2000", "max_bytes = 2000\nwarn_on = [\"sudo\"]")
+            .replace(
+                "\"Ctrl+Q\" = \"quit\"",
+                "\"Ctrl+Q\" = \"quit\"\n\"Ctrl+J\" = \"jump-to-mark\"",
+            )
+            .replace(
+                "command = \"claude --continue\"",
+                "command = \"claude --continue\"\nonly_on = [\"build-box\"]",
+            )
+            + "\n[sync]\nurl = \"https://example.org\"\n";
+        let settings: Settings = store::testing::assert_toml_is_kept(&newer);
+
+        // A choice this build does not know is as if none was made.
+        assert_eq!(settings.theme, ThemeChoice::Other("sepia".to_owned()));
+        // An action it does not know is bound to nothing and reported.
+        let (_, errors) = settings.keymap();
+        assert_eq!(errors.len(), 1);
+        // What it knows is as it was.
+        let mut known = settings;
+        known.unknown = Unknown::default();
+        known.paste_guard.unknown = Unknown::default();
+        known.rerun_rules[0].unknown = Unknown::default();
+        known.theme = ThemeChoice::Dark;
+        known.bindings.remove("Ctrl+J");
+        assert_eq!(known, kept());
     }
 
     #[test]

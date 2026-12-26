@@ -45,15 +45,7 @@ impl Scene {
     fn new(width: f32, height: f32) -> Self {
         only_test_fonts();
         let mut hosts = Hosts::default();
-        let build = hosts.add(
-            "build",
-            HostKind::Ssh {
-                destination: "ci@build.example".to_owned(),
-                port: None,
-                identity_file: None,
-                jump: None,
-            },
-        );
+        let build = hosts.add("build", HostKind::ssh("ci@build.example"));
         let mut workspace = Workspace::new(
             Settings::default(),
             hosts,
@@ -79,6 +71,7 @@ impl Scene {
                 state: files.path().join("state"),
                 runtime: files.path().join("run"),
             },
+            kept: Vec::new(),
             identity: Identity {
                 name: "desk".to_owned(),
                 id: Uuid::nil(),

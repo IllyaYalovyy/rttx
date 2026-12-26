@@ -228,7 +228,7 @@ async fn a_host_without_the_server_gets_it_installed_once() {
 
     // The server over there is the installed one.
     let pane = create(&link).await;
-    let PaneStatus::Running { pid } = pane.status else {
+    let Some(PaneStatus::Running { pid }) = pane.status else {
         panic!("not running")
     };
     assert!(Path::new(&format!("/proc/{pid}")).exists());

@@ -9,18 +9,32 @@
 use std::collections::BTreeMap;
 
 use bitflags::bitflags;
+use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
+use crate::cbor::{flags_as_number, is_default, open};
+
 /// Dimensions of a pane.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode,
+)]
+#[cbor(map)]
 pub struct Size {
     /// Width in cells.
+    #[n(0)]
     pub cols: u16,
     /// Height in cells.
+    #[n(1)]
     pub rows: u16,
     /// Width of one cell in pixels, reported to programs that ask.
+    #[n(2)]
+    #[cbor(default, skip_if = "is_default")]
+    #[serde(default)]
     pub cell_width: u16,
     /// Height of one cell in pixels, reported to programs that ask.
+    #[n(3)]
+    #[cbor(default, skip_if = "is_default")]
+    #[serde(default)]
     pub cell_height: u16,
 }
 
@@ -29,6 +43,15 @@ impl Size {
     pub const MIN: Self = Self {
         cols: 2,
         rows: 1,
+        cell_width: 0,
+        cell_height: 0,
+    };
+
+    /// Largest grid the server accepts; larger requests are clamped. No
+    /// screen shows this much, and a terminal's memory grows with it.
+    pub const MAX: Self = Self {
+        cols: 2000,
+        rows: 1000,
         cell_width: 0,
         cell_height: 0,
     };
@@ -44,25 +67,30 @@ impl Size {
         }
     }
 
-    /// The same size with both dimensions raised to at least [`Size::MIN`].
+    /// The same size with both dimensions brought between [`Size::MIN`]
+    /// and [`Size::MAX`].
     #[must_use]
     pub fn clamped(self) -> Self {
         Self {
-            cols: self.cols.max(Self::MIN.cols),
-            rows: self.rows.max(Self::MIN.rows),
+            cols: self.cols.clamp(Self::MIN.cols, Self::MAX.cols),
+            rows: self.rows.clamp(Self::MIN.rows, Self::MAX.rows),
             ..self
         }
     }
 }
 
-/// A 24-bit colour.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A 24-bit colour. Written as its three channels, and never more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(array)]
 pub struct Rgb {
     /// Red.
+    #[n(0)]
     pub r: u8,
     /// Green.
+    #[n(1)]
     pub g: u8,
     /// Blue.
+    #[n(2)]
     pub b: u8,
 }
 
@@ -75,21 +103,24 @@ impl Rgb {
 }
 
 /// Colour of a cell, kept symbolic so the client's theme decides the pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub enum Color {
     /// The theme's default foreground or background, depending on position.
     #[default]
+    #[n(0)]
     Default,
     /// An entry of the 256-colour palette.
-    Indexed(u8),
+    #[n(1)]
+    Indexed(#[n(0)] u8),
     /// A colour the program specified directly.
-    Rgb(Rgb),
+    #[n(2)]
+    Rgb(#[n(0)] Rgb),
 }
 
 bitflags! {
     /// Text attributes of a cell.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(transparent)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct Attrs: u16 {
         /// Bold weight.
         const BOLD = 1;
@@ -116,6 +147,8 @@ bitflags! {
     }
 }
 
+flags_as_number!(Attrs);
+
 impl Attrs {
     /// Every underline variant.
     pub const ANY_UNDERLINE: Self = Self::UNDERLINE
@@ -126,17 +159,26 @@ impl Attrs {
 }
 
 /// How a run of cells is drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub struct Style {
     /// Text colour.
+    #[n(0)]
+    #[cbor(default, skip_if = "is_default", decode_with = "open")]
     pub fg: Color,
     /// Cell background.
+    #[n(1)]
+    #[cbor(default, skip_if = "is_default", decode_with = "open")]
     pub bg: Color,
     /// Text attributes.
+    #[n(2)]
+    #[cbor(default, skip_if = "is_default")]
     pub attrs: Attrs,
     /// Underline colour, when it differs from the text colour.
+    #[n(3)]
     pub underline: Option<Color>,
     /// Index into [`Line::links`] when the cells belong to a hyperlink.
+    #[n(4)]
     pub link: Option<u16>,
 }
 
@@ -147,15 +189,22 @@ pub struct Style {
 /// - `cells == 1`: `text` is the whole content of that cell, which may be a
 ///   base character followed by combining marks.
 /// - otherwise `text` holds exactly `cells` characters, one per cell.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub struct Run {
     /// Style of every cell in the run.
+    #[n(0)]
+    #[cbor(default, skip_if = "is_default")]
     pub style: Style,
     /// Columns each cell occupies: 1, or 2 for wide characters.
+    #[n(1)]
     pub width: u8,
     /// Number of cells.
+    #[n(2)]
     pub cells: u16,
     /// Cell contents, see the type documentation.
+    #[n(3)]
+    #[cbor(default, skip_if = "is_default")]
     pub text: String,
 }
 
@@ -199,13 +248,20 @@ pub struct CellRef<'a> {
 /// One row of a pane.
 ///
 /// Cells to the right of the last run are blank with the default style.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub struct Line {
     /// Cells from left to right.
+    #[n(0)]
+    #[cbor(default, skip_if = "is_default")]
     pub runs: Vec<Run>,
     /// Targets of the hyperlinks referenced by [`Style::link`].
+    #[n(1)]
+    #[cbor(default, skip_if = "is_default")]
     pub links: Vec<String>,
     /// Whether the row continues on the next one (soft wrap).
+    #[n(2)]
+    #[cbor(default, skip_if = "is_default")]
     pub wrapped: bool,
 }
 
@@ -292,29 +348,43 @@ impl<'a> Iterator for RunCells<'a> {
 }
 
 /// Shape of the text cursor.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub enum CursorShape {
     /// Filled cell.
     #[default]
+    #[n(0)]
     Block,
     /// Line under the cell.
+    #[n(1)]
     Underline,
     /// Vertical bar at the left edge of the cell.
+    #[n(2)]
     Beam,
     /// Not drawn: the program hid it, or it is scrolled out of view.
+    #[n(3)]
     Hidden,
 }
 
 /// Where the text cursor is and how it is drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub struct Cursor {
     /// Column, from the left edge.
+    #[n(0)]
+    #[cbor(default, skip_if = "is_default")]
     pub col: u16,
     /// Row, from the top of the viewport.
+    #[n(1)]
+    #[cbor(default, skip_if = "is_default")]
     pub row: u16,
     /// Shape.
+    #[n(2)]
+    #[cbor(default, skip_if = "is_default", decode_with = "open")]
     pub shape: CursorShape,
     /// Whether the program asked for a blinking cursor.
+    #[n(3)]
+    #[cbor(default, skip_if = "is_default")]
     pub blinking: bool,
 }
 
@@ -323,8 +393,7 @@ bitflags! {
     ///
     /// Everything else about the terminal's state stays on the server, which
     /// encodes keys and pastes itself.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(transparent)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct Modes: u8 {
         /// The alternate screen is shown; there is no scrollback to browse.
         const ALT_SCREEN = 1;
@@ -339,14 +408,21 @@ bitflags! {
     }
 }
 
-/// A horizontal stretch of cells on one row, used for highlights.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+flags_as_number!(Modes);
+
+/// A horizontal stretch of cells on one row, used for highlights. Written
+/// as its three numbers, and never more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(array)]
 pub struct Span {
     /// Row, from the top of the viewport.
+    #[n(0)]
     pub row: u16,
     /// First column.
+    #[n(1)]
     pub start: u16,
     /// One past the last column.
+    #[n(2)]
     pub end: u16,
 }
 
@@ -355,15 +431,20 @@ pub struct Span {
 /// Rendering never needs them on the server, but programs may ask the terminal
 /// what its colours are (to pick a light or dark theme, for example), and that
 /// question must be answerable while no client is attached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Encode, Decode)]
+#[cbor(map)]
 pub struct Palette {
     /// Default text colour.
+    #[n(0)]
     pub foreground: Rgb,
     /// Default background colour.
+    #[n(1)]
     pub background: Rgb,
     /// Cursor colour.
+    #[n(2)]
     pub cursor: Rgb,
     /// The sixteen ANSI colours.
+    #[n(3)]
     pub ansi: [Rgb; 16],
 }
 
@@ -406,7 +487,7 @@ pub const PALETTE_BACKGROUND: u16 = 257;
 pub const PALETTE_CURSOR: u16 = 258;
 
 /// Complete visible state of one pane.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
     /// Grid dimensions; `lines` always holds exactly `size.rows` rows.
     pub size: Size,
@@ -429,32 +510,55 @@ pub struct Frame {
 }
 
 /// The change from one [`Frame`] to the next.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
 pub struct FrameUpdate {
     /// Position in the pane's update stream; increases by one per update.
+    #[n(0)]
     pub seq: u64,
     /// Discard the previous frame entirely before applying this update.
+    #[n(1)]
+    #[cbor(default, skip_if = "is_default")]
     pub reset: bool,
     /// Grid dimensions after the update.
+    #[n(2)]
     pub size: Size,
     /// Rows to move existing content by before applying `rows`: positive moves
     /// content up (new rows appear at the bottom), negative moves it down.
+    #[n(3)]
+    #[cbor(default, skip_if = "is_default")]
     pub scroll: i16,
     /// Rows that changed, with their index from the top.
+    #[n(4)]
+    #[cbor(default, skip_if = "is_default")]
     pub rows: Vec<(u16, Line)>,
     /// Text cursor.
+    #[n(5)]
+    #[cbor(default, skip_if = "is_default")]
     pub cursor: Cursor,
     /// Modes relevant to input routing.
+    #[n(6)]
+    #[cbor(default, skip_if = "is_default")]
     pub modes: Modes,
     /// Lines of scrollback above the screen.
+    #[n(7)]
+    #[cbor(default, skip_if = "is_default")]
     pub history: u32,
     /// How many lines the viewport is scrolled back.
+    #[n(8)]
+    #[cbor(default, skip_if = "is_default")]
     pub offset: u32,
     /// Selected cells.
+    #[n(9)]
+    #[cbor(default, skip_if = "is_default")]
     pub selection: Vec<Span>,
     /// Search matches in view.
+    #[n(10)]
+    #[cbor(default, skip_if = "is_default")]
     pub matches: Vec<Span>,
     /// Palette entries that changed; `None` restores the theme's colour.
+    #[n(11)]
+    #[cbor(default, skip_if = "is_default")]
     pub palette: Vec<(u16, Option<Rgb>)>,
 }
 
@@ -657,6 +761,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::cbor;
 
     fn line(text: &str) -> Line {
         if text.is_empty() {
@@ -858,8 +963,17 @@ mod tests {
         #[test]
         fn updates_survive_the_wire(previous in arb_frame(6), next in arb_frame(6)) {
             let update = Frame::diff(Some(&previous), &next, 9);
-            let bytes = postcard::to_stdvec(&update).unwrap();
-            prop_assert_eq!(postcard::from_bytes::<FrameUpdate>(&bytes).unwrap(), update);
+            let bytes = cbor::to_vec(&update).unwrap();
+            let read = |bytes: &[u8]| cbor::from_slice::<FrameUpdate>(bytes).unwrap();
+            prop_assert_eq!(read(&bytes), Some(update.clone()));
+            // A newer server may say more. What it says in ways this build
+            // does not know must never cost the pane its picture.
+            for newer in cbor::future::with_new_fields(&bytes) {
+                prop_assert_eq!(read(&newer), Some(update.clone()));
+            }
+            for newer in cbor::future::with_new_variants(&bytes) {
+                prop_assert!(read(&newer).is_some());
+            }
         }
     }
 }

@@ -35,8 +35,7 @@ pub struct Scheme {
 /// Why a scheme file was not accepted.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SchemeError {
-    /// The file is not valid TOML, or a key is missing, unknown or of the
-    /// wrong type.
+    /// The file is not valid TOML, or a key is missing or of the wrong type.
     #[error("invalid colour scheme: {0}")]
     Document(String),
     /// The scheme has no name.
@@ -56,8 +55,10 @@ pub enum SchemeError {
 }
 
 /// A scheme file as written, before its colours are parsed.
+///
+/// A key this build does not know is passed over: a scheme written for a
+/// later version, which may know more colours, is used by this one.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SchemeFile {
     name: String,
     dark: bool,
@@ -524,15 +525,21 @@ mod tests {
     }
 
     #[test]
-    fn missing_unknown_and_mistyped_keys_are_reported_by_name() {
+    fn a_scheme_written_for_a_later_version_is_used() {
+        let later =
+            format!("{SCHEME_FILE}\nbold = \"#ffffff\"\n\n[cursor_shape]\nwhen_idle = \"bar\"\n");
+        assert_eq!(
+            Scheme::from_toml(&later).unwrap(),
+            Scheme::from_toml(SCHEME_FILE).unwrap()
+        );
+    }
+
+    #[test]
+    fn missing_and_mistyped_keys_are_reported_by_name() {
         let missing = SCHEME_FILE.replace("foreground = \"#111111\"", "");
         let error = Scheme::from_toml(&missing).unwrap_err();
         assert!(matches!(error, SchemeError::Document(_)));
         assert!(error.to_string().contains("foreground"), "{error}");
-
-        let unknown = format!("{SCHEME_FILE}\ncursr = \"#000000\"\n");
-        let error = Scheme::from_toml(&unknown).unwrap_err();
-        assert!(error.to_string().contains("cursr"), "{error}");
 
         let mistyped = SCHEME_FILE.replace("dark = false", "dark = \"no\"");
         let error = Scheme::from_toml(&mistyped).unwrap_err();

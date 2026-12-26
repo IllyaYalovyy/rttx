@@ -10,6 +10,7 @@ mod paint;
 #[cfg(test)]
 mod screens;
 mod sidebar;
+mod stored;
 mod terminal;
 #[cfg(test)]
 mod testing;
@@ -25,24 +26,11 @@ use std::process::ExitCode;
 
 use rttx_client::{Identity, locate_server};
 use rttx_model::colors;
-use rttx_model::hosts::Hosts;
-use rttx_model::library::Library;
-use rttx_model::session::Session;
-use rttx_model::settings::Settings;
-use rttx_model::store::{Paths, StoreError};
+use rttx_model::store::Paths;
 use uuid::Uuid;
 
 use crate::app::{App, Flags};
 use crate::workspace::Workspace;
-
-/// Reads a part of the state, or starts it anew when it cannot be read.
-/// The problem is kept for the user to see.
-fn load<T: Default>(loaded: Result<T, StoreError>, problems: &mut Vec<String>) -> T {
-    loaded.unwrap_or_else(|error| {
-        problems.push(error.to_string());
-        T::default()
-    })
-}
 
 /// The identifier this client keeps across runs, by which servers know
 /// that panes it held before are its own.
@@ -89,16 +77,18 @@ fn main() -> ExitCode {
     if let Err(error) = made {
         tracing::warn!(%error, directory = %paths.runtime.display(), "could not create");
     }
-    let mut problems = Vec::new();
-    let settings: Settings = load(Settings::load(&paths.settings_file()), &mut problems);
-    let hosts: Hosts = load(Hosts::load(&paths.hosts_file()), &mut problems);
-    let library: Library = load(Library::load(&paths.library_file()), &mut problems);
-    let session: Session = load(Session::load(&paths.session_file()), &mut problems);
-
-    let mut workspace = Workspace::new(settings, hosts, library, session, colors::nightfall());
-    if let Some(problem) = problems.into_iter().next() {
-        workspace.notice = Some(problem);
+    let read = stored::read(&paths);
+    for notice in &read.notices {
+        tracing::warn!("{notice}");
     }
+    let mut workspace = Workspace::new(
+        read.settings,
+        read.hosts,
+        read.library,
+        read.session,
+        colors::nightfall(),
+    );
+    workspace.notice = read.notices.into_iter().next();
     let variable = |name| {
         std::env::var(name)
             .ok()
@@ -124,6 +114,7 @@ fn main() -> ExitCode {
             id: client_id(&paths.state.join("client-id")),
         },
         paths,
+        kept: read.kept,
         server: locate_server(),
         runtime: runtime.handle().clone(),
     };

@@ -19,13 +19,14 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use rttx_proto::codec::{self, Incoming, Outgoing};
 use rttx_proto::ids::PaneId;
 use rttx_proto::input::{Input, Key, KeyEvent, Mods};
 use rttx_proto::message::{
-    ClientMessage, Error, Event, Hello, PaneInfo, PaneSpec, Request, Response, ServerMessage,
+    ClientMessage, Error, Event, PaneInfo, PaneSpec, Request, Response, ServerMessage,
 };
 use rttx_proto::screen::{Frame, Palette, Size};
-use rttx_proto::{MAGIC, PROTOCOL_VERSION};
+use rttx_proto::{Hello, PROTOCOL_VERSION};
 use uuid::Uuid;
 
 /// How long anything may take before the test fails.
@@ -75,17 +76,13 @@ impl Sandbox {
     /// Connects a client with a given identity, as when it reconnects.
     pub(crate) fn connect_as(&self, name: &str, id: Uuid) -> Client {
         let mut client = Client::start(self.attach(), id);
-        client.send(&ClientMessage::Hello(Hello {
-            magic: MAGIC,
+        let server = client.introduce(&Hello {
             protocol: PROTOCOL_VERSION,
             build: "test".to_owned(),
             name: name.to_owned(),
             id,
-        }));
-        match client.next_message() {
-            Some(ServerMessage::Hello(hello)) => client.server = Some(hello),
-            other => panic!("expected the server's hello, got {other:?}"),
-        }
+        });
+        client.server = Some(server);
         client
     }
 
@@ -124,7 +121,7 @@ pub(crate) struct Client {
     pub(crate) server: Option<Hello>,
     child: Child,
     stdin: Option<ChildStdin>,
-    incoming: Receiver<ServerMessage>,
+    incoming: Receiver<Incoming<ServerMessage>>,
     /// Events received while waiting for something else.
     events: VecDeque<Event>,
     screens: HashMap<PaneId, Frame>,
@@ -142,15 +139,15 @@ impl Client {
         let (sender, incoming) = mpsc::channel();
         std::thread::spawn(move || {
             loop {
-                let mut len = [0; 4];
-                if stdout.read_exact(&mut len).is_err() {
+                let mut header = [0; codec::HEADER_LEN];
+                if stdout.read_exact(&mut header).is_err() {
                     break;
                 }
-                let mut payload = vec![0; u32::from_le_bytes(len) as usize];
-                if stdout.read_exact(&mut payload).is_err() {
+                let mut body = vec![0; codec::body_len(header).expect("a frame of a sane length")];
+                if stdout.read_exact(&mut body).is_err() {
                     break;
                 }
-                let message = postcard::from_bytes(&payload).expect("a well-formed message");
+                let message = codec::decode(&body).expect("a well-formed message");
                 if sender.send(message).is_err() {
                     break;
                 }
@@ -171,20 +168,58 @@ impl Client {
     }
 
     pub(crate) fn send(&mut self, message: &ClientMessage) {
-        let bytes = rttx_proto::codec::encode(message).unwrap();
+        self.write(&codec::encode(Outgoing::Message(message)).unwrap());
+    }
+
+    /// Introduces the client and returns the server's introduction.
+    pub(crate) fn introduce(&mut self, hello: &Hello) -> Hello {
+        self.write(&codec::encode(Outgoing::<ClientMessage>::Hello(hello)).unwrap());
+        self.read_hello()
+    }
+
+    /// The server's introduction, which must be what comes next.
+    pub(crate) fn read_hello(&self) -> Hello {
+        match self.next_incoming() {
+            Some(Incoming::Hello(hello)) => hello,
+            other => panic!("expected the server's hello, got {other:?}"),
+        }
+    }
+
+    /// Asks the server to make way for the version of this client.
+    pub(crate) fn replace(&mut self) {
+        self.write(&codec::encode(Outgoing::<ClientMessage>::Replace).unwrap());
+    }
+
+    /// Sends the body of a message as it is, as a client would that says
+    /// what this build of the protocol cannot.
+    pub(crate) fn send_body(&mut self, body: &[u8]) {
+        let mut bytes = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend(body);
+        self.write(&bytes);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
         let stdin = self.stdin.as_mut().expect("the connection is open");
         stdin
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| stdin.flush())
             .expect("the server takes messages");
     }
 
-    /// The next message, or `None` once the connection is closed.
-    pub(crate) fn next_message(&self) -> Option<ServerMessage> {
+    /// What the server sends next, or `None` once the connection is closed.
+    fn next_incoming(&self) -> Option<Incoming<ServerMessage>> {
         match self.incoming.recv_timeout(PATIENCE) {
             Ok(message) => Some(message),
             Err(RecvTimeoutError::Disconnected) => None,
             Err(RecvTimeoutError::Timeout) => panic!("the server did not answer in time"),
+        }
+    }
+
+    /// The next message, or `None` once the connection is closed.
+    pub(crate) fn next_message(&self) -> Option<ServerMessage> {
+        match self.next_incoming()? {
+            Incoming::Message(message) => Some(message),
+            other => panic!("expected a message, got {other:?}"),
         }
     }
 
@@ -210,7 +245,7 @@ impl Client {
     pub(crate) fn request(&mut self, request: Request) -> Result<Response, Error> {
         self.next_request += 1;
         let id = self.next_request;
-        self.send(&ClientMessage::Request { id, request });
+        self.send(&ClientMessage::request(id, request));
         loop {
             match self.next_message() {
                 Some(ServerMessage::Response {
@@ -220,7 +255,9 @@ impl Client {
                     return result;
                 }
                 Some(ServerMessage::Event(event)) => self.take(event),
-                Some(other) => panic!("unexpected {other:?}"),
+                Some(ServerMessage::Response { id, .. }) => {
+                    panic!("an answer to {id}, not {}", self.next_request)
+                }
                 None => panic!("the server closed the connection"),
             }
         }
@@ -244,7 +281,7 @@ impl Client {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             match self.incoming.recv_timeout(left) {
-                Ok(ServerMessage::Event(event)) => self.take(event),
+                Ok(Incoming::Message(ServerMessage::Event(event))) => self.take(event),
                 Ok(other) => panic!("unexpected {other:?}"),
                 Err(error) => {
                     panic!(
@@ -271,7 +308,7 @@ impl Client {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             match self.incoming.recv_timeout(left) {
-                Ok(ServerMessage::Event(event)) => self.take(event),
+                Ok(Incoming::Message(ServerMessage::Event(event))) => self.take(event),
                 Ok(other) => panic!("unexpected {other:?}"),
                 Err(error) => {
                     panic!("gave up waiting for {what} ({error}); the screen shows:\n{text}")
@@ -283,7 +320,7 @@ impl Client {
     /// Takes in whatever arrives during a pause.
     pub(crate) fn idle(&mut self, pause: Duration) {
         let deadline = Instant::now() + pause;
-        while let Ok(ServerMessage::Event(event)) = self
+        while let Ok(Incoming::Message(ServerMessage::Event(event))) = self
             .incoming
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {

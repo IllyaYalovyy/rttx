@@ -9,12 +9,12 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::hosts::HostKey;
 use crate::layout::{Axis, Layout, PaneRef, Rect};
-use crate::store::{self, StoreError};
+use crate::store::{self, StoreError, UnknownJson};
 
 /// Position that [`Session::activate_index`] treats as "the last tab".
 pub const LAST_TAB_INDEX: usize = 8;
@@ -101,6 +101,9 @@ pub struct Tab {
     /// Typing goes to every pane of the tab, not only the focused one.
     #[serde(default)]
     pub broadcast: bool,
+    /// What the file says about the tab that this build does not know.
+    #[serde(flatten)]
+    pub unknown: UnknownJson,
 }
 
 impl Tab {
@@ -113,6 +116,7 @@ impl Tab {
             focused: None,
             zoomed: false,
             broadcast: false,
+            unknown: UnknownJson::new(),
         }
     }
 
@@ -213,21 +217,93 @@ impl Tab {
 }
 
 /// The tabs of a window and which one is in front.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(from = "Read")]
 pub struct Session {
     /// The tabs in display order.
-    #[serde(default)]
     pub tabs: Vec<Tab>,
     /// The tab in front; `None` only when there are no tabs.
-    #[serde(default)]
     pub active: Option<TabId>,
     /// The list of tabs is not shown.
-    #[serde(default)]
     pub tabs_hidden: bool,
     /// Width and height of the window when it was last used, so that it
     /// opens as it was and panes are not resized for nothing.
-    #[serde(default)]
     pub window: Option<(u32, u32)>,
+    /// Tabs this build cannot show, as the file describes them: a newer
+    /// build arranged them in a way this one does not know. They are kept
+    /// and written back after the others.
+    pub unreadable_tabs: Vec<serde_json::Value>,
+    /// What the file holds besides that this build does not know.
+    pub unknown: UnknownJson,
+}
+
+/// The session as its file holds it.
+#[derive(Deserialize)]
+struct Read {
+    #[serde(default)]
+    tabs: Vec<serde_json::Value>,
+    #[serde(default)]
+    active: Option<TabId>,
+    #[serde(default)]
+    tabs_hidden: bool,
+    #[serde(default)]
+    window: Option<(u32, u32)>,
+    #[serde(flatten)]
+    unknown: UnknownJson,
+}
+
+impl From<Read> for Session {
+    fn from(read: Read) -> Self {
+        let mut tabs = Vec::new();
+        let mut unreadable_tabs = Vec::new();
+        for value in read.tabs {
+            match Tab::deserialize(&value) {
+                Ok(tab) => tabs.push(tab),
+                Err(_) => unreadable_tabs.push(value),
+            }
+        }
+        Self {
+            tabs,
+            active: read.active,
+            tabs_hidden: read.tabs_hidden,
+            window: read.window,
+            unreadable_tabs,
+            unknown: read.unknown,
+        }
+    }
+}
+
+/// The session as it is written.
+#[derive(Serialize)]
+struct Written<'a> {
+    tabs: Vec<Slot<'a>>,
+    active: Option<TabId>,
+    tabs_hidden: bool,
+    window: Option<(u32, u32)>,
+    #[serde(flatten)]
+    unknown: &'a UnknownJson,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Slot<'a> {
+    Tab(&'a Tab),
+    Unreadable(&'a serde_json::Value),
+}
+
+impl Serialize for Session {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let tabs = self.tabs.iter().map(Slot::Tab);
+        let unreadable = self.unreadable_tabs.iter().map(Slot::Unreadable);
+        Written {
+            tabs: tabs.chain(unreadable).collect(),
+            active: self.active,
+            tabs_hidden: self.tabs_hidden,
+            window: self.window,
+            unknown: &self.unknown,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl Session {
@@ -475,6 +551,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
+
+    use rttx_proto::ids::PaneId;
 
     use super::*;
     use crate::layout::testing::{pane, remote_pane};
@@ -829,6 +907,161 @@ mod tests {
         let path = dir.path().join("state/session.json");
         session.save(&path).unwrap();
         assert_eq!(Session::load(&path).unwrap(), session);
+    }
+
+    /// `session.json` as the first build wrote it. This text is never
+    /// changed: every later build has to read it as this one does.
+    const KEPT: &str = r#"{
+  "tabs": [
+    {
+      "id": "01900000-0000-7000-9000-000000000001",
+      "name": "work",
+      "layout": {
+        "root": {
+          "split": {
+            "axis": "horizontal",
+            "ratio": 0.5,
+            "first": {
+              "pane": {
+                "host": "local",
+                "pane": "01900000-0000-7000-8000-000000000001"
+              }
+            },
+            "second": {
+              "split": {
+                "axis": "vertical",
+                "ratio": 0.5,
+                "first": {
+                  "pane": {
+                    "host": "local",
+                    "pane": "01900000-0000-7000-8000-000000000002"
+                  }
+                },
+                "second": {
+                  "pane": {
+                    "host": "build-box",
+                    "pane": "01900000-0000-7000-8000-000000000003"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "focused": {
+        "host": "local",
+        "pane": "01900000-0000-7000-8000-000000000002"
+      },
+      "zoomed": true,
+      "broadcast": true
+    },
+    {
+      "id": "01900000-0000-7000-9000-000000000002",
+      "name": "Tab 2",
+      "layout": {
+        "root": null
+      },
+      "focused": null,
+      "zoomed": false,
+      "broadcast": false
+    }
+  ],
+  "active": "01900000-0000-7000-9000-000000000001",
+  "tabs_hidden": true,
+  "window": [
+    1280,
+    800
+  ]
+}"#;
+
+    fn kept() -> Session {
+        let pane = |number: u128| PaneRef {
+            host: if number == 3 {
+                "build-box".parse().unwrap()
+            } else {
+                HostKey::local()
+            },
+            pane: PaneId::from_uuid(Uuid::from_u128(
+                0x0190_0000_0000_7000_8000_0000_0000_0000 + number,
+            )),
+        };
+        let tab_id = |number: u128| {
+            TabId(Uuid::from_u128(
+                0x0190_0000_0000_7000_9000_0000_0000_0000 + number,
+            ))
+        };
+        let mut work = Tab {
+            id: tab_id(1),
+            zoomed: true,
+            broadcast: true,
+            ..Tab::new("work")
+        };
+        assert!(work.split_focused(Axis::Horizontal, pane(1)));
+        assert!(work.split_focused(Axis::Horizontal, pane(2)));
+        assert!(work.split_focused(Axis::Vertical, pane(3)));
+        assert!(work.focus(&pane(2)));
+        let empty = Tab {
+            id: tab_id(2),
+            ..Tab::new("Tab 2")
+        };
+        Session {
+            tabs: vec![work, empty],
+            active: Some(tab_id(1)),
+            tabs_hidden: true,
+            window: Some((1280, 800)),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn a_session_of_an_older_build_is_read() {
+        let written = serde_json::to_string_pretty(&kept()).unwrap();
+        assert_eq!(written, KEPT, "this build writes:\n{written}");
+        let mut read: Session = serde_json::from_str(KEPT).unwrap();
+        assert_eq!(read, kept());
+        read.repair();
+        assert_eq!(read, kept(), "there is nothing to repair in it");
+    }
+
+    #[test]
+    fn nothing_of_a_session_of_a_newer_build_is_lost_when_it_is_saved() {
+        let mut newer: serde_json::Value = serde_json::from_str(KEPT).unwrap();
+        newer["windows"] = serde_json::json!([{"monitor": "DP-1"}]);
+        newer["tabs"][0]["colour"] = serde_json::json!("red");
+        newer["tabs"][0]["pinned"] = serde_json::json!({"at": 1});
+        // A tab arranged in a way this build does not know.
+        let stack = serde_json::json!({
+            "id": "01900000-0000-7000-9000-000000000003",
+            "name": "stacked",
+            "layout": {"root": {"stack": {"panes": [], "front": 0}}},
+        });
+        let tabs = newer["tabs"].as_array_mut().unwrap();
+        tabs.insert(1, stack.clone());
+
+        let mut session: Session = serde_json::from_value(newer.clone()).unwrap();
+        session.repair();
+        assert_eq!(session.unreadable_tabs, vec![stack]);
+        assert_eq!(session.tabs.len(), 2);
+        assert_eq!(session.active, kept().active);
+
+        // It is used, and saved again.
+        let active = session.active.unwrap();
+        let added = session.add_tab(None);
+        assert!(session.close_tab(added).is_some());
+        assert!(session.activate(active));
+        let saved = serde_json::to_value(&session).unwrap();
+        // The tab that could not be shown comes after those that can.
+        let tabs = newer["tabs"].as_array_mut().unwrap();
+        let unreadable = tabs.remove(1);
+        tabs.push(unreadable);
+        assert_eq!(store::testing::lost(&newer, &saved), [""; 0]);
+        assert_eq!(serde_json::from_value::<Session>(saved).unwrap(), session);
+
+        // What this build knows is as it was.
+        session.unknown.clear();
+        session.unreadable_tabs.clear();
+        session.tabs[0].unknown.clear();
+        assert_eq!(session, kept());
     }
 
     #[test]

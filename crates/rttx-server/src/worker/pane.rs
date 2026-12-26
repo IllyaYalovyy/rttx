@@ -23,7 +23,7 @@ use tokio::net::unix::pipe;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::store::{Launch, Loaded, Meta, Record, Store};
+use super::store::{Launch, Loaded, Meta, Record, Store, Unknown};
 use super::{Adopted, Shared, now_ms, rerun, shell, to_keeper};
 use crate::wire::{Exit, ToKeeper};
 
@@ -194,6 +194,7 @@ pub(crate) fn create(
             command: spec.command,
             env: spec.env,
             cwd,
+            unknown: Unknown::new(),
         },
         created_ms: now_ms(),
         size,
@@ -201,6 +202,7 @@ pub(crate) fn create(
         title: None,
         cwd: None,
         running: None,
+        unknown: Unknown::new(),
     };
     match Store::create(&shared.paths.pane(id), &meta) {
         Ok(store) => {
@@ -215,6 +217,21 @@ pub(crate) fn create(
         }
     }
     answer
+}
+
+/// Moves the directory of a pane that could not be read out of the way of
+/// the one that takes its place. It is kept: it may be the work of a newer
+/// build, or the evidence of a fault.
+fn set_aside(dir: &std::path::Path) {
+    if !dir.exists() {
+        return;
+    }
+    let aside = dir.with_extension("unreadable");
+    let _ = std::fs::remove_dir_all(&aside);
+    if let Err(error) = std::fs::rename(dir, &aside) {
+        tracing::warn!(%error, dir = %dir.display(), "could not set an unreadable pane aside");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Brings back every pane found on disk or still held by the keeper.
@@ -245,9 +262,10 @@ pub(crate) fn restore_all(
             title: None,
             cwd: None,
             running: None,
+            unknown: Unknown::new(),
         };
         let dir = shared.paths.pane(id);
-        let _ = std::fs::remove_dir_all(&dir);
+        set_aside(&dir);
         match Store::create(&dir, &meta) {
             Ok(store) => {
                 let loaded = Loaded {
@@ -875,7 +893,7 @@ impl Pane {
         if let Some(holder) = self.holder.take() {
             let event = Event::Detached {
                 pane: self.id,
-                reason,
+                reason: Some(reason),
             };
             self.shared.event(holder.client.id, event);
         }
@@ -961,7 +979,7 @@ impl Pane {
             title: self.meta.title.clone().unwrap_or_default(),
             cwd: self.meta.cwd.clone(),
             command: self.meta.running.clone(),
-            status: self.meta.status.clone(),
+            status: Some(self.meta.status.clone()),
             size: self.meta.size,
             holder: self.holder.as_ref().map(|holder| holder.client.clone()),
             created_ms: self.meta.created_ms,

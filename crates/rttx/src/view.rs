@@ -404,7 +404,11 @@ impl App {
         .focused(focused)
         .keyboard(focused && self.workspace.terminal_has_keyboard());
 
-        let ended = match self.workspace.info(pane).map(|info| &info.status) {
+        let ended = match self
+            .workspace
+            .info(pane)
+            .and_then(|info| info.status.as_ref())
+        {
             Some(PaneStatus::Exited {
                 code: Some(code), ..
             }) => format!("The program ended with code {code}."),
@@ -418,6 +422,8 @@ impl App {
             Some(PaneStatus::Failed(reason)) => {
                 format!("The program could not be started: {reason}")
             }
+            // A state a newer server knows and this build does not is not
+            // one in which the program has ended.
             Some(PaneStatus::Running { .. }) | None => return terminal.into(),
         };
         let line = widget::row::with_capacity(3)

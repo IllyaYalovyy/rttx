@@ -8,14 +8,15 @@ use rttx_model::keymap::Action;
 use rttx_model::layout::{Axis, PaneRef, Rect};
 use rttx_model::library::{Command, Library, Parameter, Place};
 use rttx_model::session::{Session, Visible};
+use rttx_model::settings::RerunRule;
 use rttx_model::settings::Settings;
+use rttx_proto::Hello;
 use rttx_proto::ids::{ClientId, PaneId};
 use rttx_proto::input::{
     CellSide, Input, Key, KeyEvent, Mods, MouseButton, MouseEvent, MouseKind, NamedKey,
 };
 use rttx_proto::message::{
-    ClientInfo, DetachReason, Error, Event, Hello, PaneInfo, PaneStatus, Request, RerunRule,
-    Response,
+    ClientInfo, DetachReason, Error, Event, PaneInfo, PaneStatus, Request, Response,
 };
 use rttx_proto::screen::{Frame, FrameUpdate, Line, Modes, Run, Size, Span};
 use uuid::Uuid;
@@ -46,7 +47,7 @@ pub(crate) fn info(id: PaneId) -> PaneInfo {
         title: "bash".to_owned(),
         cwd: Some("/home/me".to_owned()),
         command: None,
-        status: PaneStatus::Running { pid: 100 },
+        status: Some(PaneStatus::Running { pid: 100 }),
         size: Size::new(80, 24),
         holder: None,
         created_ms: 0,
@@ -57,7 +58,6 @@ pub(crate) fn info(id: PaneId) -> PaneInfo {
 
 pub(crate) fn hello() -> Hello {
     Hello {
-        magic: rttx_proto::MAGIC,
         protocol: rttx_proto::PROTOCOL_VERSION,
         build: "2.0.0".to_owned(),
         name: "host".to_owned(),
@@ -262,7 +262,7 @@ fn a_pane_someone_else_holds_is_left_alone_until_the_user_takes_it() {
     serve(&mut workspace);
     let taken = Event::Detached {
         pane: pane.pane,
-        reason: DetachReason::TakenOver(other.clone()),
+        reason: Some(DetachReason::TakenOver(other.clone())),
     };
     workspace.link_event(&local(), LinkEvent::Server(taken));
     assert_eq!(
@@ -295,12 +295,7 @@ fn a_split_starts_where_the_focused_pane_is_and_takes_the_focus() {
 #[test]
 fn one_tab_shows_panes_of_several_hosts() {
     let (mut workspace, here) = with_one_pane();
-    let kind = HostKind::Ssh {
-        destination: "me@server".to_owned(),
-        port: None,
-        identity_file: None,
-        jump: None,
-    };
+    let kind = HostKind::ssh("me@server");
     let server = workspace.add_host("Server", kind);
     assert!(
         workspace
@@ -1004,12 +999,7 @@ fn resizing_stops_where_a_pane_would_become_too_small_to_show() {
 #[test]
 fn removing_a_host_stops_showing_its_panes_and_drops_its_link() {
     let (mut workspace, here) = with_one_pane();
-    let kind = HostKind::Ssh {
-        destination: "server".to_owned(),
-        port: None,
-        identity_file: None,
-        jump: None,
-    };
+    let kind = HostKind::ssh("server");
     let server = workspace.add_host("Server", kind);
     connect(&mut workspace, &server, &[]);
     workspace.split(Axis::Horizontal, Some(&server));
@@ -1026,16 +1016,15 @@ fn removing_a_host_stops_showing_its_panes_and_drops_its_link() {
 #[test]
 fn changed_rules_reach_the_connected_hosts() {
     let (mut workspace, _) = with_one_pane();
-    let rule = RerunRule {
-        pattern: "^htop$".to_owned(),
-        command: "htop".to_owned(),
-    };
+    let rule = RerunRule::new("^htop$", "htop");
     workspace.change_settings(|settings| settings.rerun_rules.push(rule.clone()));
     let asked = requests(&workspace.take_effects());
     let [(_, Request::SetConfig(config))] = asked.as_slice() else {
         panic!("expected the settings to be sent: {asked:?}");
     };
-    assert!(config.rerun_rules.contains(&rule));
+    assert_eq!(config.scrollback_lines, Some(20_000));
+    let rules = config.rerun_rules.as_deref().unwrap();
+    assert!(rules.contains(&rule.to_wire()));
 
     // Other changes stay here.
     workspace.change_settings(|settings| settings.audible_bell = true);

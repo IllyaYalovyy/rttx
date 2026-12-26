@@ -10,16 +10,17 @@ use pretty_assertions::assert_eq;
 use rttx_proto::PROTOCOL_VERSION;
 use rttx_proto::input::{Input, Mods};
 use rttx_proto::message::{
-    ClientMessage, DetachReason, Error, Event, Hello, PaneStatus, Request, RerunRule, Response,
+    ClientMessage, DetachReason, Error, Event, PaneInfo, PaneStatus, Request, RerunRule, Response,
     SearchQuery, ServerConfig, ServerMessage, StopReason,
 };
 use rttx_proto::screen::Size;
+use rttx_proto::{Hello, cbor};
 use rustix::process::Signal;
 use support::{Sandbox, alive, eventually, kill, parent, spec};
 
-fn pid_of(status: &PaneStatus) -> u32 {
-    match status {
-        PaneStatus::Running { pid } => *pid,
+fn pid_of(pane: &PaneInfo) -> u32 {
+    match &pane.status {
+        Some(PaneStatus::Running { pid }) => *pid,
         other => panic!("the pane is not running: {other:?}"),
     }
 }
@@ -101,7 +102,7 @@ fn one_client_holds_a_pane_until_another_takes_it_over() {
         Event::Detached { reason, .. } => Some(reason.clone()),
         _ => None,
     });
-    assert!(matches!(reason, DetachReason::TakenOver(by) if by.name == "work"));
+    assert!(matches!(reason, Some(DetachReason::TakenOver(by)) if by.name == "work"));
 
     // The previous holder can no longer type; the new one can.
     home.type_text(pane.id, "echo from-home\r");
@@ -209,7 +210,7 @@ fn panes_survive_a_crash_of_the_worker() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.connect("laptop");
     let pane = client.shell();
-    let shell = pid_of(&pane.status);
+    let shell = pid_of(&pane);
     client.type_text(pane.id, "MARK=still-$$; echo before-the-crash\r");
     client.wait_screen(pane.id, "output", |text| {
         text.contains("before-the-crash\n")
@@ -223,11 +224,7 @@ fn panes_survive_a_crash_of_the_worker() {
     assert_ne!(worker_pid(&mut client), worker);
     let listed = client.panes();
     assert_eq!(listed.len(), 1);
-    assert_eq!(
-        pid_of(&listed[0].status),
-        shell,
-        "the same shell is still running"
-    );
+    assert_eq!(pid_of(&listed[0]), shell, "the same shell is still running");
 
     client.attach(pane.id, false).unwrap();
     client.wait_screen(pane.id, "the screen from before", |text| {
@@ -244,7 +241,7 @@ fn an_upgrade_replaces_the_server_under_running_programs() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.connect("laptop");
     let pane = client.shell();
-    let shell = pid_of(&pane.status);
+    let shell = pid_of(&pane);
     let worker = worker_pid(&mut client);
     let keeper = parent(worker);
     client.type_text(pane.id, "echo before-the-upgrade\r");
@@ -252,9 +249,9 @@ fn an_upgrade_replaces_the_server_under_running_programs() {
         text.contains("before-the-upgrade\n")
     });
 
-    client.send(&ClientMessage::Replace);
+    client.replace();
     client.wait_for("the notice", |event| {
-        matches!(event, Event::Stopping(StopReason::Upgrade)).then_some(())
+        matches!(event, Event::Stopping(Some(StopReason::Upgrade))).then_some(())
     });
     client.wait_closed();
 
@@ -266,7 +263,7 @@ fn an_upgrade_replaces_the_server_under_running_programs() {
         keeper,
         "the keeper is the same process, running anew"
     );
-    assert_eq!(pid_of(&client.panes()[0].status), shell);
+    assert_eq!(pid_of(&client.panes()[0]), shell);
     client.attach(pane.id, false).unwrap();
     client.type_text(pane.id, "echo after-the-upgrade\r");
     let text = client.wait_screen(pane.id, "a working shell", |text| {
@@ -280,28 +277,25 @@ fn a_newer_client_can_replace_a_server_it_cannot_talk_to() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.connect("laptop");
     let pane = client.shell();
-    let shell = pid_of(&pane.status);
+    let shell = pid_of(&pane);
     let worker = worker_pid(&mut client);
 
     let mut newer = sandbox.raw();
-    newer.send(&ClientMessage::Hello(Hello {
-        magic: rttx_proto::MAGIC,
+    let id = newer.id;
+    let server = newer.introduce(&Hello {
         protocol: PROTOCOL_VERSION + 1,
         build: "from the future".to_owned(),
         name: "time traveller".to_owned(),
-        id: newer.id,
-    }));
-    assert!(matches!(
-        newer.next_message(),
-        Some(ServerMessage::Hello(_))
-    ));
-    newer.send(&ClientMessage::Replace);
+        id,
+    });
+    assert_eq!(server.protocol, PROTOCOL_VERSION);
+    newer.replace();
     assert_eq!(newer.next_message(), None, "the connection is closed");
     client.wait_closed();
 
     let mut client = sandbox.connect_as("laptop", client.id);
     assert_ne!(worker_pid(&mut client), worker);
-    assert_eq!(pid_of(&client.panes()[0].status), shell);
+    assert_eq!(pid_of(&client.panes()[0]), shell);
 }
 
 /// Ends every process of the server at once, as a power cut would.
@@ -325,7 +319,7 @@ fn after_a_reboot_panes_come_back_and_rules_decide_what_runs_again() {
         command: "echo would-sleep-$1".to_owned(),
     }];
     let config = ServerConfig {
-        rerun_rules: rules,
+        rerun_rules: Some(rules),
         ..ServerConfig::default()
     };
     assert_eq!(
@@ -348,20 +342,20 @@ fn after_a_reboot_panes_come_back_and_rules_decide_what_runs_again() {
     });
     client.idle(Duration::from_millis(300));
 
-    power_cut(
-        &mut client,
-        &[pid_of(&resumed.status), pid_of(&idle.status)],
-    );
+    power_cut(&mut client, &[pid_of(&resumed), pid_of(&idle)]);
 
     let mut client = sandbox.connect_as("laptop", client.id);
     assert_eq!(
         client.request(Request::GetConfig),
-        Ok(Response::Config(config))
+        Ok(Response::Config(ServerConfig {
+            scrollback_lines: Some(20_000),
+            ..config
+        }))
     );
     let listed = client.panes();
     assert_eq!(listed.len(), 2);
     for pane in &listed {
-        assert_ne!(pid_of(&pane.status), 0);
+        assert_ne!(pid_of(pane), 0);
     }
 
     client.attach(resumed.id, false).unwrap();
@@ -391,7 +385,7 @@ fn programs_ended_by_a_shutdown_are_restored_not_reported_as_failed() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.connect("laptop");
     let pane = client.shell();
-    let shell = pid_of(&pane.status);
+    let shell = pid_of(&pane);
     client.type_text(pane.id, "echo before-the-shutdown\r");
     client.wait_screen(pane.id, "output", |text| {
         text.contains("before-the-shutdown\n")
@@ -409,7 +403,7 @@ fn programs_ended_by_a_shutdown_are_restored_not_reported_as_failed() {
     let mut client = sandbox.connect_as("laptop", client.id);
     let listed = client.panes();
     assert_eq!(listed.len(), 1);
-    assert_ne!(pid_of(&listed[0].status), shell, "a new shell was started");
+    assert_ne!(pid_of(&listed[0]), shell, "a new shell was started");
     client.attach(pane.id, false).unwrap();
     client.wait_screen(pane.id, "the old output", |text| {
         text.contains("before-the-shutdown\n") && text.contains("restored after a restart")
@@ -423,7 +417,7 @@ fn a_failed_program_stays_to_be_read_and_can_be_started_again() {
     let pane = client.create(spec(Some(&["/bin/sh", "-c", "echo it-broke; exit 3"])));
 
     let status = client.wait_for("the exit", |event| match event {
-        Event::PaneChanged(info) if !matches!(info.status, PaneStatus::Running { .. }) => {
+        Event::PaneChanged(info) if !matches!(info.status, Some(PaneStatus::Running { .. })) => {
             Some((info.status.clone(), info.attention))
         }
         _ => None,
@@ -431,10 +425,10 @@ fn a_failed_program_stays_to_be_read_and_can_be_started_again() {
     assert_eq!(
         status,
         (
-            PaneStatus::Exited {
+            Some(PaneStatus::Exited {
                 code: Some(3),
                 signal: None
-            },
+            }),
             true
         )
     );
@@ -473,7 +467,7 @@ fn a_shell_that_exits_cleanly_takes_its_pane_with_it() {
         Event::Detached { reason, .. } => Some(reason.clone()),
         _ => None,
     });
-    assert_eq!(reason, DetachReason::Closed);
+    assert_eq!(reason, Some(DetachReason::Closed));
     client.wait_for("the removal", |event| {
         matches!(event, Event::PaneRemoved(id) if *id == pane.id).then_some(())
     });
@@ -485,7 +479,7 @@ fn closing_a_pane_ends_its_program() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.connect("laptop");
     let pane = client.shell();
-    let shell = pid_of(&pane.status);
+    let shell = pid_of(&pane);
     client.type_text(pane.id, "sleep 300\r");
 
     assert_eq!(
@@ -602,25 +596,151 @@ fn a_new_pane_can_start_where_another_one_is() {
 }
 
 #[test]
-fn a_client_of_another_version_learns_the_servers_and_gets_nothing_else() {
+fn a_client_of_another_generation_learns_the_servers_and_gets_nothing_else() {
     let sandbox = Sandbox::new();
-    let mut client = sandbox.raw();
-    client.send(&ClientMessage::Hello(Hello {
-        magic: rttx_proto::MAGIC,
-        protocol: PROTOCOL_VERSION + 1,
-        build: "from the future".to_owned(),
-        name: "time traveller".to_owned(),
-        id: client.id,
-    }));
-    match client.next_message() {
-        Some(ServerMessage::Hello(hello)) => assert_eq!(hello.protocol, PROTOCOL_VERSION),
-        other => panic!("expected the server's hello, got {other:?}"),
+    for protocol in [PROTOCOL_VERSION + 1, PROTOCOL_VERSION - 1] {
+        let mut client = sandbox.raw();
+        let id = client.id;
+        let server = client.introduce(&Hello {
+            protocol,
+            build: "from another time".to_owned(),
+            name: "time traveller".to_owned(),
+            id,
+        });
+        assert_eq!(server.protocol, PROTOCOL_VERSION);
+        client.send(&ClientMessage::request(1, Request::ListPanes));
+        assert_eq!(client.next_message(), None, "the connection is closed");
     }
-    client.send(&ClientMessage::Request {
-        id: 1,
-        request: Request::ListPanes,
+}
+
+/// The first bytes a client sends are the same in every version there ever
+/// was and will be: it is how a client learns what it has reached, and
+/// how it replaces what it cannot talk to. These are the bytes of the very
+/// first build; whatever comes after the fields it had is passed over.
+#[test]
+fn the_introduction_of_any_version_is_understood() {
+    let sandbox = Sandbox::new();
+    let mut hello = vec![0x00];
+    hello.extend(b"RTTX");
+    hello.push(0x02);
+    hello.push(13);
+    hello.extend(b"2.0.0-alpha.1");
+    hello.push(4);
+    hello.extend(b"desk");
+    hello.push(16);
+    hello.extend([7; 16]);
+
+    for more in [&b""[..], b"what a later version adds to its introduction"] {
+        let mut client = sandbox.raw();
+        client.send_body(&[&hello[..], more].concat());
+        let server = client.read_hello();
+        assert_eq!(server.protocol, PROTOCOL_VERSION);
+        assert_eq!(server.build, env!("CARGO_PKG_VERSION"));
+    }
+}
+
+#[test]
+fn what_a_newer_client_says_that_the_server_does_not_know_does_no_harm() {
+    let sandbox = Sandbox::new();
+    let mut client = sandbox.connect("laptop");
+    let pane = client.shell();
+
+    // A request of a kind added later is answered, so that the client is
+    // not left waiting: it cannot be done here.
+    let request = cbor::to_vec(&ClientMessage::request(77, Request::ListPanes)).unwrap();
+    for newer in cbor::future::with_new_variants(&request)
+        .into_iter()
+        .skip(1)
+    {
+        client.send_body(&newer);
+        assert_eq!(
+            client.next_message(),
+            Some(ServerMessage::Response {
+                id: 77,
+                result: Err(Error::Unsupported)
+            })
+        );
+    }
+    // A message of a kind added later is passed over.
+    client.send_body(&cbor::future::with_new_variants(&request)[0]);
+    // So is a key that this server has no name for: it is not typed.
+    let key = cbor::to_vec(&ClientMessage::Input {
+        pane: pane.id,
+        input: Input::Paste("x".to_owned()),
+    })
+    .unwrap();
+    for newer in cbor::future::with_new_variants(&key) {
+        client.send_body(&newer);
+    }
+    // More said in a message that is known changes nothing about it.
+    let asked = cbor::to_vec(&ClientMessage::request(78, Request::ListPanes)).unwrap();
+    for newer in cbor::future::with_new_fields(&asked) {
+        client.send_body(&newer);
+        match client.next_message() {
+            Some(ServerMessage::Response { id: 78, result }) => {
+                assert!(matches!(result, Ok(Response::Panes(panes)) if panes.len() == 1));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // The connection and the pane are as they were.
+    client.type_text(pane.id, "echo still-here\r");
+    client.wait_screen(pane.id, "a working shell", |text| {
+        text.contains("still-here\n")
     });
-    assert_eq!(client.next_message(), None, "the connection is closed");
+}
+
+#[test]
+fn a_client_changes_the_settings_it_names_and_no_others() {
+    let sandbox = Sandbox::new();
+    let mut client = sandbox.connect("laptop");
+    let rules = vec![RerunRule {
+        pattern: "^top$".to_owned(),
+        command: "top".to_owned(),
+    }];
+    let set = |client: &mut support::Client, config| {
+        assert_eq!(
+            client.request(Request::SetConfig(config)),
+            Ok(Response::Done)
+        );
+    };
+    set(
+        &mut client,
+        ServerConfig {
+            rerun_rules: Some(rules.clone()),
+            scrollback_lines: None,
+        },
+    );
+    // An older client, which does not know of the rules, sets what it knows.
+    set(
+        &mut client,
+        ServerConfig {
+            scrollback_lines: Some(123),
+            rerun_rules: None,
+        },
+    );
+    set(&mut client, ServerConfig::default());
+    let both = ServerConfig {
+        scrollback_lines: Some(123),
+        rerun_rules: Some(rules),
+    };
+    assert_eq!(
+        client.request(Request::GetConfig),
+        Ok(Response::Config(both.clone()))
+    );
+
+    // And they are kept.
+    assert_eq!(
+        client.request(Request::Shutdown { kill_panes: true }),
+        Ok(Response::Done)
+    );
+    client.wait_closed();
+    let mut client = sandbox.connect("laptop");
+    assert_eq!(
+        client.request(Request::GetConfig),
+        Ok(Response::Config(both))
+    );
 }
 
 #[test]
@@ -632,7 +752,7 @@ fn a_rule_that_cannot_work_is_refused() {
         command: "x".to_owned(),
     }];
     let config = ServerConfig {
-        rerun_rules: rules,
+        rerun_rules: Some(rules),
         ..ServerConfig::default()
     };
     assert!(matches!(
@@ -641,7 +761,10 @@ fn a_rule_that_cannot_work_is_refused() {
     ));
     assert_eq!(
         client.request(Request::GetConfig),
-        Ok(Response::Config(ServerConfig::default()))
+        Ok(Response::Config(ServerConfig {
+            scrollback_lines: Some(20_000),
+            rerun_rules: Some(Vec::new()),
+        }))
     );
 }
 
@@ -658,7 +781,7 @@ fn the_server_can_be_inspected_and_stopped_from_a_shell() {
     let mut client = sandbox.connect("laptop");
     assert_eq!(sandbox.command(&["list"]), "No panes.\n");
     let pane = client.shell();
-    let shell = pid_of(&pane.status);
+    let shell = pid_of(&pane);
     client.type_text(pane.id, "echo before-the-stop\r");
     client.wait_screen(pane.id, "output", |text| text.contains("before-the-stop\n"));
     let listed = sandbox.command(&["list"]);
@@ -673,7 +796,7 @@ fn the_server_can_be_inspected_and_stopped_from_a_shell() {
         "a server that has stopped lets nobody in"
     );
     client.wait_for("the notice", |event| {
-        matches!(event, Event::Stopping(StopReason::Shutdown)).then_some(())
+        matches!(event, Event::Stopping(Some(StopReason::Shutdown))).then_some(())
     });
     client.wait_closed();
     eventually("the shell to end", || !alive(shell));
