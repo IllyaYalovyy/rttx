@@ -13,7 +13,10 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates.
+rttx-client = { path = "crates/rttx-client" }
+rttx-model = { path = "crates/rttx-model" }
 rttx-proto = { path = "crates/rttx-proto" }
+rttx-server = { path = "crates/rttx-server" }
 rttx-term = { path = "crates/rttx-term" }
 
 # Terminal emulation.
@@ -24,20 +27,31 @@ bitflags = { version = "2", features = ["serde"] }
 bytes = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
 uuid = { version = "1", features = ["serde", "v7"] }
 
 # Runtime.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 
 # System interfaces.
+clap = { version = "4", features = ["derive"] }
+pty-process = "0.5"
+regex = "1"
+rustix = { version = "1", features = ["fs", "net", "process", "pty", "stdio", "system", "termios"] }
+sha2 = "0.10"
 
 # Diagnostics.
 thiserror = "2"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Tests.
 pretty_assertions = "1"
 proptest = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -66,7 +80,9 @@ missing_const_for_fn = "allow"
 option_if_let_else = "allow"
 redundant_pub_crate = "allow"
 significant_drop_tightening = "allow"
+future_not_send = "allow"
 similar_names = "allow"
+struct_excessive_bools = "allow"
 suspicious_operation_groupings = "allow"
 
 # `cargo run --profile fast`: debug build of our code on top of optimised

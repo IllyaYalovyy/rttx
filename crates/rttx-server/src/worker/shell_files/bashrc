@@ -1,0 +1,53 @@
+# rttx shell integration for bash.
+#
+# rttx starts bash with this file as its start-up file. It first does what a
+# login shell would have done, so that a pane has the environment of a fresh
+# login, then tells rttx where the shell is and what it runs.
+
+if [ -r /etc/profile ]; then . /etc/profile; fi
+__rttx_login=
+for __rttx_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [ -r "$__rttx_file" ]; then
+        . "$__rttx_file"
+        __rttx_login=1
+        break
+    fi
+done
+if [ -z "$__rttx_login" ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+unset __rttx_login __rttx_file
+
+# Percent-encodes its argument byte by byte.
+__rttx_encode() {
+    local LC_ALL=C text=$1 index char
+    for ((index = 0; index < ${#text}; index++)); do
+        char=${text:index:1}
+        case $char in
+            [a-zA-Z0-9/._~-]) printf '%s' "$char" ;;
+            *) printf '%%%02X' "'$char" ;;
+        esac
+    done
+}
+
+# Before each prompt: how the last command ended, where the shell is, and
+# that a prompt follows.
+__rttx_prompt() {
+    local status=$?
+    printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' \
+        "$status" "${HOSTNAME-}" "$(__rttx_encode "$PWD")"
+    return "$status"
+}
+
+# After a command line is read: which command is about to run.
+__rttx_command() {
+    local line
+    line=$(HISTTIMEFORMAT='' builtin history 1)
+    line=${line#*[0-9]  }
+    printf '\033]133;C;cmdline_url=%s\007' "$(__rttx_encode "$line")"
+}
+
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    PROMPT_COMMAND=(__rttx_prompt "${PROMPT_COMMAND[@]}")
+else
+    PROMPT_COMMAND="__rttx_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+fi
+PS0='$(__rttx_command)'"${PS0-}"

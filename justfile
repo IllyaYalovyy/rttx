@@ -22,6 +22,10 @@ build: check
 release: check
     cargo build --workspace --release
 
+# Build the server as one static executable, as deployed to remote hosts.
+server:
+    cargo build --package rttx-server --profile server --target {{ musl }} --locked
+
 # Format the code.
 fmt:
     cargo fmt --all
@@ -62,4 +66,5 @@ unused:
 
 # Install the tools the recipes use.
 tools:
+    rustup target add {{ musl }}
     cargo install --locked cargo-nextest cargo-deny cargo-llvm-cov cargo-machete typos-cli

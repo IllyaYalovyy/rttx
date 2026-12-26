@@ -154,8 +154,9 @@ pub enum Request {
     },
     /// Stops the server. Answer: [`Response::Done`], then the connection closes.
     Shutdown {
-        /// Also end every pane's program. Otherwise programs keep running and
-        /// the next server start picks them up.
+        /// Close every pane for good. Otherwise the panes are saved: their
+        /// programs end with the server, and the next start restores them as
+        /// it does after a reboot.
         kill_panes: bool,
     },
 }
