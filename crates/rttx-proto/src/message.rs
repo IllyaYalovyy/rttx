@@ -111,8 +111,10 @@ pub enum Request {
     Attach {
         /// Pane to attach.
         pane: PaneId,
-        /// Grid size of the client's view; the pane is resized to it.
-        size: Size,
+        /// Grid size of the client's view; the pane is resized to it. A
+        /// client that has not laid the pane out yet sends none, and the
+        /// pane keeps the size it has.
+        size: Option<Size>,
         /// The client's theme colours, for programs that query them.
         palette: Palette,
         /// Detach the current holder if there is one. Without it, attaching a
@@ -340,6 +342,9 @@ pub struct PaneInfo {
     pub created_ms: u64,
     /// The pane rang the bell or posted a notification while unattached.
     pub attention: bool,
+    /// The program wrote to the terminal a moment ago, and not as an echo
+    /// of what was typed.
+    pub busy: bool,
 }
 
 /// Parameters of a search.

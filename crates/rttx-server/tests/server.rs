@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use pretty_assertions::assert_eq;
 use rttx_proto::PROTOCOL_VERSION;
-use rttx_proto::input::Mods;
+use rttx_proto::input::{Input, Mods};
 use rttx_proto::message::{
     ClientMessage, DetachReason, Error, Event, Hello, PaneStatus, Request, RerunRule, Response,
     SearchQuery, ServerConfig, ServerMessage, StopReason,
 };
+use rttx_proto::screen::Size;
 use rustix::process::Signal;
 use support::{Sandbox, alive, eventually, kill, parent, spec};
 
@@ -124,6 +125,83 @@ fn a_disconnected_client_frees_its_panes() {
         _ => None,
     });
     assert!(observer.attach(pane.id, false).is_ok());
+}
+
+#[test]
+fn a_pane_keeps_its_size_while_no_client_shows_it() {
+    let sandbox = Sandbox::new();
+    let mut observer = sandbox.connect("observer");
+    let mut laptop = sandbox.connect("laptop");
+    let pane = laptop.shell();
+    let large = Size::new(132, 43);
+    laptop.send(&ClientMessage::Input {
+        pane: pane.id,
+        input: Input::Resize(large),
+    });
+    laptop.type_text(pane.id, "stty size\n");
+    laptop.wait_screen(pane.id, "the new size", |text| text.contains("43 132"));
+
+    // The window closes or the connection drops: nothing is resized.
+    drop(laptop);
+    let free = observer.wait_for("the pane to be free", |event| match event {
+        Event::PaneChanged(info) if info.id == pane.id && info.holder.is_none() => {
+            Some(info.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(free.size, large);
+
+    // A client that has not laid its window out yet takes the pane as it
+    // is, and so does the program in it.
+    let attached = observer.attach_sized(pane.id, None, false).unwrap();
+    assert_eq!(attached.size, large);
+    observer.wait_screen(pane.id, "the screen", |text| text.contains("43 132"));
+    assert_eq!(observer.screen(pane.id).unwrap().size, large);
+    observer.type_text(pane.id, "clear; stty size\n");
+    observer.wait_screen(pane.id, "the size the program sees", |text| {
+        text.starts_with("43 132")
+    });
+}
+
+#[test]
+fn a_pane_says_when_its_program_is_writing() {
+    let sandbox = Sandbox::new();
+    let mut client = sandbox.connect("client");
+    let pane = client.shell();
+    let busy = |client: &mut support::Client, wanted: bool, what: &str| {
+        client.wait_for(what, |event| match event {
+            Event::PaneChanged(info) if info.id == pane.id && info.busy == wanted => Some(()),
+            _ => None,
+        });
+    };
+    let quiet = |client: &mut support::Client| {
+        for _ in 0..100 {
+            if client.panes().iter().all(|info| !info.busy) {
+                return;
+            }
+            client.idle(Duration::from_millis(100));
+        }
+        panic!("the pane never got quiet");
+    };
+    // The prompt is written, then nothing.
+    quiet(&mut client);
+
+    // What is typed comes back as an echo: that is not the program at
+    // work. On a computer with much else to do an echo can come late, so
+    // one that is taken for what it is proves the point.
+    let echoed_quietly = (0..5).any(|_| {
+        quiet(&mut client);
+        client.type_text(pane.id, "#");
+        client.idle(Duration::from_millis(500));
+        client.panes().iter().all(|info| !info.busy)
+    });
+    assert!(echoed_quietly);
+
+    quiet(&mut client);
+    client.type_text(pane.id, "\nsleep 0.5; echo done; sleep 0.5; echo again\n");
+    busy(&mut client, true, "the program to write");
+    client.wait_screen(pane.id, "the output", |text| text.contains("again"));
+    busy(&mut client, false, "the program to be quiet again");
 }
 
 #[test]

@@ -21,7 +21,7 @@ pub use ids::{ClientId, PaneId};
 pub use message::{ClientMessage, Event, Request, Response, ServerMessage};
 
 /// Version of the wire format. Bump on every change to a serialized type.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// First bytes of both hello messages; rejects peers that are not rttx.
 pub const MAGIC: [u8; 4] = *b"RTTX";

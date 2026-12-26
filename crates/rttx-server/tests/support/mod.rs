@@ -330,10 +330,21 @@ impl Client {
     }
 
     pub(crate) fn attach(&mut self, pane: PaneId, takeover: bool) -> Result<PaneInfo, Error> {
+        self.attach_sized(pane, Some(Size::new(80, 24)), takeover)
+    }
+
+    /// Attaches as a client that shows the pane at `size`, or that does
+    /// not know yet how large it will show it.
+    pub(crate) fn attach_sized(
+        &mut self,
+        pane: PaneId,
+        size: Option<Size>,
+        takeover: bool,
+    ) -> Result<PaneInfo, Error> {
         self.screens.remove(&pane);
         let request = Request::Attach {
             pane,
-            size: Size::new(80, 24),
+            size,
             palette: Palette::default(),
             takeover,
         };

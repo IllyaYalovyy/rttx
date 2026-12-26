@@ -115,7 +115,7 @@ async fn create(link: &Link) -> PaneInfo {
     };
     let attach = Request::Attach {
         pane: pane.id,
-        size: Size::new(80, 24),
+        size: Some(Size::new(80, 24)),
         palette: Palette::default(),
         takeover: false,
     };

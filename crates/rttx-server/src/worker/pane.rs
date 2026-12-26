@@ -44,6 +44,11 @@ const SIGNAL_GRACE: Duration = Duration::from_millis(1500);
 /// How long a restored shell gets to show a prompt before the command to run
 /// again is typed regardless.
 const RERUN_AFTER: Duration = Duration::from_secs(3);
+/// How long after its last output a program still counts as writing.
+const QUIET_AFTER: Duration = Duration::from_secs(2);
+/// How long after input output counts as its echo, and not as the program
+/// being at work.
+const ECHO: Duration = Duration::from_millis(200);
 /// Brings a terminal back to a state a new program can start in, whatever
 /// the previous one left behind.
 const RESET: &str = "\x1b[?1049l\x1b7\x1b[?1000;1002;1003;1004;1006;2004l\x1b[?1l\x1b>\x1b[?25h\
@@ -61,7 +66,7 @@ pub(crate) enum Command {
     },
     Attach {
         client: ClientInfo,
-        size: Size,
+        size: Option<Size>,
         palette: Palette,
         takeover: bool,
         reply: oneshot::Sender<Result<PaneInfo, Error>>,
@@ -137,6 +142,10 @@ struct Pane {
     holder: Option<Holder>,
     /// Something happened while nobody was looking.
     attention: bool,
+    /// When the program stops counting as writing; `None` while it is quiet.
+    quiet_at: Option<Instant>,
+    /// Until when output is taken for the echo of input.
+    echo_until: Instant,
     /// The screen may differ from what the holder has.
     dirty: bool,
     next_frame: Instant,
@@ -392,6 +401,8 @@ impl Pane {
             outgoing: Vec::new(),
             holder: None,
             attention: false,
+            quiet_at: None,
+            echo_until: now,
             dirty: false,
             next_frame: now,
             unsaved: false,
@@ -455,10 +466,17 @@ impl Pane {
             .synchronized_update_deadline()
             .map(Instant::from_std);
         let exit = self.pending_exit.map(|(_, at)| at);
-        [frame, sync, exit, self.kill_at, self.rerun_at]
-            .into_iter()
-            .flatten()
-            .fold(self.housekeeping, Instant::min)
+        [
+            frame,
+            sync,
+            exit,
+            self.kill_at,
+            self.rerun_at,
+            self.quiet_at,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(self.housekeeping, Instant::min)
     }
 
     fn on_time(&mut self) -> Flow {
@@ -478,6 +496,10 @@ impl Pane {
         }
         if due(self.rerun_at) {
             self.type_rerun();
+        }
+        if due(self.quiet_at) {
+            self.quiet_at = None;
+            self.publish();
         }
         if let Some((exit, _)) = self.pending_exit.filter(|(_, at)| *at <= now) {
             self.pending_exit = None;
@@ -641,6 +663,21 @@ impl Pane {
         }
         let output = self.emulator.advance(bytes);
         self.absorb(output);
+        self.note_writing();
+    }
+
+    /// Keeps track of whether the program is writing, and tells clients
+    /// when that changes.
+    fn note_writing(&mut self) {
+        let now = Instant::now();
+        let was_quiet = self.quiet_at.is_none();
+        if was_quiet && now < self.echo_until {
+            return;
+        }
+        self.quiet_at = Some(now + QUIET_AFTER);
+        if was_quiet {
+            self.publish();
+        }
     }
 
     /// Acts on what the emulator reports after taking in output.
@@ -803,7 +840,7 @@ impl Pane {
     fn attach(
         &mut self,
         client: ClientInfo,
-        size: Size,
+        size: Option<Size>,
         palette: Palette,
         takeover: bool,
     ) -> Result<PaneInfo, Error> {
@@ -823,7 +860,11 @@ impl Pane {
         });
         self.attention = false;
         self.emulator.set_palette(palette);
-        self.resize(size);
+        // A client that does not know yet how large it shows the pane
+        // leaves it as it is: resizing twice would reflow the text twice.
+        if let Some(size) = size {
+            self.resize(size);
+        }
         self.dirty = true;
         self.publish();
         Ok(self.info())
@@ -845,6 +886,7 @@ impl Pane {
             self.resize(*size);
             return;
         }
+        self.echo_until = Instant::now() + ECHO;
         let bytes = self.emulator.input(input);
         if self.pty.is_some() {
             self.outgoing.extend_from_slice(&bytes);
@@ -924,6 +966,7 @@ impl Pane {
             holder: self.holder.as_ref().map(|holder| holder.client.clone()),
             created_ms: self.meta.created_ms,
             attention: self.attention,
+            busy: self.quiet_at.is_some(),
         }
     }
 
