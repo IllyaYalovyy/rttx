@@ -174,11 +174,7 @@ fn an_upgrade_replaces_the_server_under_running_programs() {
         text.contains("before-the-upgrade\n")
     });
 
-    let executable = env!("CARGO_BIN_EXE_rttx-server").to_owned();
-    assert_eq!(
-        client.request(Request::Upgrade { executable }),
-        Ok(Response::Done)
-    );
+    client.send(&ClientMessage::Replace);
     client.wait_for("the notice", |event| {
         matches!(event, Event::Stopping(StopReason::Upgrade)).then_some(())
     });
@@ -202,17 +198,32 @@ fn an_upgrade_replaces_the_server_under_running_programs() {
 }
 
 #[test]
-fn an_upgrade_to_a_missing_executable_is_refused() {
+fn a_newer_client_can_replace_a_server_it_cannot_talk_to() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.connect("laptop");
-    let result = client.request(Request::Upgrade {
-        executable: "/no/such/file".to_owned(),
-    });
-    assert!(matches!(result, Err(Error::Invalid(_))));
-    assert!(
-        client.request(Request::ListPanes).is_ok(),
-        "the server carries on"
-    );
+    let pane = client.shell();
+    let shell = pid_of(&pane.status);
+    let worker = worker_pid(&mut client);
+
+    let mut newer = sandbox.raw();
+    newer.send(&ClientMessage::Hello(Hello {
+        magic: rttx_proto::MAGIC,
+        protocol: PROTOCOL_VERSION + 1,
+        build: "from the future".to_owned(),
+        name: "time traveller".to_owned(),
+        id: newer.id,
+    }));
+    assert!(matches!(
+        newer.next_message(),
+        Some(ServerMessage::Hello(_))
+    ));
+    newer.send(&ClientMessage::Replace);
+    assert_eq!(newer.next_message(), None, "the connection is closed");
+    client.wait_closed();
+
+    let mut client = sandbox.connect_as("laptop", client.id);
+    assert_ne!(worker_pid(&mut client), worker);
+    assert_eq!(pid_of(&client.panes()[0].status), shell);
 }
 
 /// Ends every process of the server at once, as a power cut would.
@@ -513,7 +524,7 @@ fn a_new_pane_can_start_where_another_one_is() {
 }
 
 #[test]
-fn a_client_of_another_version_learns_the_servers_and_is_let_go() {
+fn a_client_of_another_version_learns_the_servers_and_gets_nothing_else() {
     let sandbox = Sandbox::new();
     let mut client = sandbox.raw();
     client.send(&ClientMessage::Hello(Hello {
@@ -527,6 +538,10 @@ fn a_client_of_another_version_learns_the_servers_and_is_let_go() {
         Some(ServerMessage::Hello(hello)) => assert_eq!(hello.protocol, PROTOCOL_VERSION),
         other => panic!("expected the server's hello, got {other:?}"),
     }
+    client.send(&ClientMessage::Request {
+        id: 1,
+        request: Request::ListPanes,
+    });
     assert_eq!(client.next_message(), None, "the connection is closed");
 }
 

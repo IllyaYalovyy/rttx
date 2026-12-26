@@ -31,6 +31,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+rttx-client.workspace = true
 pretty_assertions.workspace = true
 tempfile.workspace = true
 

@@ -1,6 +1,5 @@
 //! One client connection.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -23,6 +22,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serves a connection until it closes.
 pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
+    let peer = stream.peer_cred().ok().and_then(|peer| peer.pid());
     let (reading, writing) = stream.into_split();
     let mut source = FramedRead::new(reading, Codec::<ServerMessage, ClientMessage>::new());
     let mut sink = FramedWrite::new(writing, Codec::<ServerMessage, ClientMessage>::new());
@@ -39,10 +39,16 @@ pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
         name: hostname(),
         id: uuid(&shared),
     });
-    // A client of another version still learns ours, then is let go: it
-    // decides whether to upgrade the server or itself.
-    if sink.send(&ours).await.is_err() || hello.magic != MAGIC || hello.protocol != PROTOCOL_VERSION
-    {
+    if sink.send(&ours).await.is_err() || hello.magic != MAGIC {
+        return;
+    }
+    // A client of another version has learnt ours. All it can do now is ask
+    // to have this server replaced by its own version.
+    if hello.protocol != PROTOCOL_VERSION {
+        let next = tokio::time::timeout(HELLO_TIMEOUT, source.next()).await;
+        if matches!(next, Ok(Some(Ok(ClientMessage::Replace)))) {
+            replace(&shared, peer);
+        }
         return;
     }
 
@@ -87,6 +93,7 @@ pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
                     },
                 );
             }
+            ClientMessage::Replace => replace(&shared, peer),
             ClientMessage::Hello(_) => {}
         }
     }
@@ -94,6 +101,28 @@ pub(crate) async fn serve(shared: Rc<Shared>, stream: UnixStream) {
     tracing::info!(client = %client.id, "client disconnected");
     shared.leave(client.id, serial);
     writer.abort();
+}
+
+/// Restarts the server from the executable of the process at the other end
+/// of the connection, which is the `attach` of the client's version.
+fn replace(shared: &Shared, peer: Option<i32>) {
+    let executable = peer
+        .ok_or_else(|| std::io::Error::other("the peer is unknown"))
+        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")))
+        .and_then(|path| {
+            if path.is_file() {
+                Ok(path)
+            } else {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        });
+    match executable {
+        Ok(executable) => {
+            tracing::info!(?executable, "replacing the server");
+            shared.request_stop(Stop::Upgrade(executable));
+        }
+        Err(error) => tracing::warn!(%error, "cannot tell what to replace the server with"),
+    }
 }
 
 fn tell(shared: &Shared, pane: PaneId, command: Command) {
@@ -194,17 +223,6 @@ async fn answer(
             shared
                 .set_config(config)
                 .map_err(|error| Error::Internal(error.to_string()))?;
-            Ok(Response::Done)
-        }
-        Request::Upgrade { executable } => {
-            let executable = PathBuf::from(executable);
-            if !executable.is_file() {
-                return Err(Error::Invalid(format!(
-                    "{} is not a file",
-                    executable.display()
-                )));
-            }
-            shared.request_stop(Stop::Upgrade(executable));
             Ok(Response::Done)
         }
         Request::Shutdown { kill_panes } => {

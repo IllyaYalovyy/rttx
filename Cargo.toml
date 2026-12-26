@@ -40,6 +40,7 @@ tokio-util = { version = "0.7", features = ["codec"] }
 clap = { version = "4", features = ["derive"] }
 pty-process = "0.5"
 regex = "1"
+semver = "1"
 rustix = { version = "1", features = ["fs", "net", "process", "pty", "stdio", "system", "termios"] }
 sha2 = "0.10"
 

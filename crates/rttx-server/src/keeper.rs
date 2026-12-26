@@ -78,7 +78,7 @@ impl Keeper {
     fn start(paths: &Paths) -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             listener: bind(paths)?,
-            executable: std::env::current_exe()?,
+            executable: PathBuf::from("/proc/self/exe"),
             panes: Mutex::default(),
             worker: Mutex::default(),
         }))
@@ -108,7 +108,7 @@ impl Keeper {
             .collect();
         let keeper = Arc::new(Self {
             listener: listener.ok_or_else(|| io::Error::other("no listener was handed over"))?,
-            executable: std::env::current_exe()?,
+            executable: PathBuf::from("/proc/self/exe"),
             panes: Mutex::new(panes),
             worker: Mutex::default(),
         });

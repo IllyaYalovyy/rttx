@@ -41,6 +41,16 @@ pub struct Hello {
 pub enum ClientMessage {
     /// Opens the connection. Must stay the first variant, see [`Hello`].
     Hello(Hello),
+    /// Asks the server to become the version the client came with: the one
+    /// of the `rttx-server attach` that carries this connection. Every
+    /// pane's program keeps running. No answer; the connection closes, and
+    /// the next one reaches the new server.
+    ///
+    /// Like [`Hello`], this is understood by every version, so that a newer
+    /// client can replace an older server: it must stay the second variant
+    /// and never gain fields. It is the one message a server accepts from a
+    /// client whose protocol differs from its own.
+    Replace,
     /// A call that the server answers with [`ServerMessage::Response`].
     Request {
         /// Chosen by the client and echoed in the response.
@@ -146,12 +156,6 @@ pub enum Request {
     GetConfig,
     /// Replaces the server's settings. Answer: [`Response::Done`].
     SetConfig(ServerConfig),
-    /// Restarts the server from another executable, keeping every pane's
-    /// program running. Answer: [`Response::Done`], then the connection closes.
-    Upgrade {
-        /// Path of the new server executable on the server's host.
-        executable: String,
-    },
     /// Stops the server. Answer: [`Response::Done`], then the connection closes.
     Shutdown {
         /// Close every pane for good. Otherwise the panes are saved: their
