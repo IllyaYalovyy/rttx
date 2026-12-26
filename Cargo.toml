@@ -16,7 +16,6 @@ publish = false
 rttx-client = { path = "crates/rttx-client" }
 rttx-model = { path = "crates/rttx-model" }
 rttx-proto = { path = "crates/rttx-proto" }
-rttx-server = { path = "crates/rttx-server" }
 rttx-term = { path = "crates/rttx-term" }
 
 # Terminal emulation.

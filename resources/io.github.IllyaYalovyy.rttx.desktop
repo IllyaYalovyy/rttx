@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=rttx
+GenericName=Terminal
+Comment=A tiling terminal whose panes keep running on their hosts
+Exec=rttx
+Icon=io.github.IllyaYalovyy.rttx
+Terminal=false
+Type=Application
+Categories=System;TerminalEmulator;
+Keywords=terminal;tiling;shell;console;command;ssh;remote;split;
+StartupNotify=true
+StartupWMClass=io.github.IllyaYalovyy.rttx

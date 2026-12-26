@@ -1,0 +1,67 @@
+[package]
+name = "rttx"
+description = "A tiling terminal whose sessions live on the hosts they run on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rttx"
+path = "src/main.rs"
+
+[dependencies]
+rttx-client.workspace = true
+rttx-model.workspace = true
+rttx-proto.workspace = true
+notify-rust = { version = "4", default-features = false, features = ["z"] }
+rustix.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+rev = "ea55b4848667f4ade977f81b302cf72e6a99e9b4"
+default-features = false
+features = ["dbus-config", "multi-window", "tokio", "wayland", "wgpu", "winit", "x11"]
+
+[package.metadata.deb]
+name = "rttx"
+maintainer = "Illya Yalovyy"
+section = "utils"
+priority = "optional"
+extended-description = """\
+Every pane runs on a small server on its host, this computer or one reached \
+with ssh, and the server keeps the pane's program, screen and scrollback \
+when the window closes, the connection drops or the server itself is \
+updated. One tab can hold panes of several hosts, and the server installs \
+and updates itself on remote hosts."""
+# Named and not found from the executable: the Wayland libraries are loaded
+# at run time, and the package is also built where dpkg's tools are missing.
+depends = "libc6, libgcc-s1, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1"
+recommends = "mesa-vulkan-drivers"
+assets = [
+  ["target/release/rttx", "usr/bin/", "755"],
+  ["../../target/x86_64-unknown-linux-musl/server/rttx-server", "usr/bin/", "755"],
+  ["../../resources/io.github.IllyaYalovyy.rttx.desktop", "usr/share/applications/", "644"],
+  ["../../resources/io.github.IllyaYalovyy.rttx.metainfo.xml", "usr/share/metainfo/", "644"],
+  ["../../resources/io.github.IllyaYalovyy.rttx.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../../README.md", "usr/share/doc/rttx/", "644"],
+  ["../../CHANGELOG.md", "usr/share/doc/rttx/", "644"],
+]
+
+# The library of the `libcosmic` package is called `cosmic`, which the check
+# for unused dependencies cannot know.
+[package.metadata.cargo-machete]
+ignored = ["libcosmic"]
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

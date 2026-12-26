@@ -20,11 +20,40 @@ allow = [
   "MPL-2.0",
   "OFL-1.1",
   "Unicode-3.0",
+  "Unlicense",
   "Zlib",
 ]
 
 [licenses.private]
 ignore = true
+
+# Crates of libcosmic's and window_clipboard's repositories that leave the
+# licence out of their manifests. Each repository has one licence file, at
+# its root, which covers them.
+[[licenses.clarify]]
+crate = "cosmic-config"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-config-derive"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "cosmic-theme"
+expression = "MPL-2.0"
+license-files = []
+
+[[licenses.clarify]]
+crate = "dnd"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "mime"
+expression = "MIT"
+license-files = []
 
 [bans]
 multiple-versions = "allow"
@@ -35,5 +64,12 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# libcosmic and its iced fork are not published on crates.io.
-allow-git = ["https://github.com/pop-os/libcosmic.git"]
+# libcosmic, its iced fork and what they build on are not published on
+# crates.io: they come from System76's repositories and two more.
+allow-git = [
+  "https://github.com/iced-rs/cryoglyph.git",
+  "https://github.com/jackpot51/rust-atomicwrites",
+]
+
+[sources.allow-org]
+github = ["pop-os"]

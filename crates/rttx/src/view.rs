@@ -1,0 +1,571 @@
+//! What the window shows: tabs, panes, the search bar and dialogs.
+
+use cosmic::iced::{Alignment, Background, Border, Color, Length};
+use cosmic::widget::{self, button, container, icon, text, text_input};
+use cosmic::{Apply, Element, theme};
+use rttx_client::State;
+use rttx_model::clipboard::PasteRisk;
+use rttx_model::keymap::Action;
+use rttx_model::layout::PaneRef;
+use rttx_model::session::Visible;
+use rttx_proto::message::{PaneInfo, PaneStatus};
+use rttx_proto::screen::Rgb;
+
+use crate::app::{App, Message};
+use crate::paint::Colors;
+use crate::terminal::Terminal;
+use crate::tiles::Tiles;
+use crate::workspace::{Attachment, Dialog, Pane, SearchBar};
+
+/// The longest tab name shown in full.
+const TAB_NAME_LENGTH: usize = 18;
+/// How much of a text to paste is shown when asking about it.
+const PASTE_PREVIEW_LENGTH: usize = 400;
+
+/// Identifier of the search bar's input.
+pub(crate) fn search_id() -> widget::Id {
+    widget::Id::new("search")
+}
+
+/// Identifier of the first input of a dialog.
+pub(crate) fn dialog_id() -> widget::Id {
+    widget::Id::new("dialog")
+}
+
+const fn color(rgb: Rgb) -> Color {
+    Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+}
+
+/// `text` cut to `length` characters, with a mark where it was cut.
+fn shortened(text: &str, length: usize) -> String {
+    if text.chars().count() <= length {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(length.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
+/// What a pane is called: the name the user gave it, or what its program
+/// says, or the program itself.
+pub(crate) fn pane_title(info: &PaneInfo) -> String {
+    info.name
+        .clone()
+        .or_else(|| Some(info.title.clone()).filter(|title| !title.is_empty()))
+        .or_else(|| info.command.clone())
+        .unwrap_or_else(|| "shell".to_owned())
+}
+
+/// How a link's state reads to the user.
+pub(crate) fn state_text(state: &State, host: &str) -> String {
+    match state {
+        State::Connecting => format!("Connecting to {host}…"),
+        State::Installing => format!("Installing the rttx server on {host}…"),
+        State::Updating => format!("Updating the rttx server on {host}…"),
+        State::Online(_) => format!("Connected to {host}."),
+        State::Offline {
+            reason,
+            retry: Some(_),
+        } => {
+            format!("{host} is not connected: {reason} Trying again shortly.")
+        }
+        State::Offline {
+            reason,
+            retry: None,
+        } => format!("{host} is not connected: {reason}"),
+    }
+}
+
+impl App {
+    /// The tabs, in the header.
+    pub(crate) fn tabs(&self) -> Vec<Element<'_, Message>> {
+        let session = &self.workspace.session;
+        if !self.workspace.show_tabs || session.tabs.len() < 2 {
+            return Vec::new();
+        }
+        let active = session.active().map(|tab| tab.id);
+        let tabs = session
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| -> Element<'_, Message> {
+                let mut label = format!("{} {}", index + 1, shortened(&tab.name, TAB_NAME_LENGTH));
+                if self.workspace.wants_attention(tab.id) {
+                    label.push_str(" •");
+                }
+                let tab_button = if active == Some(tab.id) {
+                    button::suggested(label)
+                } else {
+                    button::text(label)
+                };
+                tab_button.on_press(Message::Activate(tab.id)).into()
+            });
+        let spacing = theme::spacing().space_xxxs;
+        vec![widget::row::with_children(tabs).spacing(spacing).into()]
+    }
+
+    /// The buttons at the end of the header.
+    pub(crate) fn header_buttons<'a>() -> Vec<Element<'a, Message>> {
+        let new_tab = button::icon(icon::from_name("tab-new-symbolic"))
+            .tooltip("New tab")
+            .on_press(Message::Act(Action::NewTab));
+        let tools = button::icon(icon::from_name("open-menu-symbolic"))
+            .tooltip("Library, hosts and preferences")
+            .on_press(Message::Act(Action::ToggleTools));
+        vec![new_tab.into(), tools.into()]
+    }
+
+    /// The window's content.
+    pub(crate) fn main(&self) -> Element<'_, Message> {
+        let mut content = widget::column::with_capacity(4).push(self.panes());
+        if let Some(search) = &self.workspace.search {
+            content = content.push(Self::search_bar(search));
+        }
+        if let Some(typed) = self.workspace.leader_typed() {
+            content = content.push(bar(text::body(format!("Command: {typed}")).into()));
+        }
+        if let Some(notice) = &self.workspace.notice {
+            let close = button::icon(icon::from_name("window-close-symbolic"))
+                .on_press(Message::DismissNotice);
+            let line = widget::row::with_capacity(2)
+                .push(text::body(notice.as_str()).width(Length::Fill))
+                .push(close)
+                .align_y(Alignment::Center);
+            content = content.push(bar(line.into()));
+        }
+        content.into()
+    }
+
+    /// The panes of the active tab, where its layout puts them.
+    fn panes(&self) -> Element<'_, Message> {
+        let (Some(tab), Some(visible)) =
+            (self.workspace.session.active(), self.workspace.visible())
+        else {
+            return self.no_tabs();
+        };
+        let area = self.workspace.area();
+        let line = color(self.workspace.scheme().palette.foreground).scale_alpha(0.25);
+        let mut tiles = Tiles::new(area, line, Message::Area, Message::Ratio);
+        match visible {
+            Visible::Tiled(panes) => {
+                for (pane, place) in panes {
+                    tiles = tiles.push(place, self.pane(&pane, None));
+                }
+                tiles = tiles.dividers(tab.layout.dividers(area));
+            }
+            Visible::Single { pane, index, total } => {
+                tiles = tiles.push(area, self.pane(&pane, Some((index, total))));
+            }
+        }
+        tiles.into()
+    }
+
+    /// What is shown while there is no tab.
+    fn no_tabs(&self) -> Element<'_, Message> {
+        let host = &self.workspace.settings.default_host;
+        let name = self
+            .workspace
+            .hosts
+            .get(host)
+            .map_or("this computer", |host| host.name.as_str());
+        let state = self
+            .workspace
+            .link(host)
+            .map(|link| state_text(&link.state, name));
+        let mut content = widget::column::with_capacity(3)
+            .spacing(theme::spacing().space_s)
+            .align_x(Alignment::Center);
+        if let Some(state) = state {
+            content = content.push(text::body(state));
+        }
+        content = content.push(button::suggested("New tab").on_press(Message::Act(Action::NewTab)));
+        container(content).center(Length::Fill).into()
+    }
+
+    /// One pane with its header.
+    fn pane(&self, pane: &PaneRef, position: Option<(usize, usize)>) -> Element<'_, Message> {
+        let focused = self.workspace.focused() == Some(pane);
+        let header = self.pane_header(pane, focused, position);
+        let body: Element<'_, Message> = match self.workspace.pane(pane) {
+            Some(shown) => self.pane_body(pane, shown, focused),
+            None => widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        };
+        widget::column::with_capacity(2)
+            .push(header)
+            .push(body)
+            .into()
+    }
+
+    fn pane_header(
+        &self,
+        pane: &PaneRef,
+        focused: bool,
+        position: Option<(usize, usize)>,
+    ) -> Element<'_, Message> {
+        let info = self.workspace.info(pane);
+        let host = self
+            .workspace
+            .hosts
+            .get(&pane.host)
+            .map_or("?", |host| host.name.as_str());
+        let title = info.map_or_else(String::new, pane_title);
+        let accent = if focused {
+            theme::Text::Accent
+        } else {
+            theme::Text::Default
+        };
+
+        let spacing = theme::spacing().space_xs;
+        let mut header = widget::row::with_capacity(8)
+            .spacing(spacing)
+            .align_y(Alignment::Center);
+        header = header.push(text::caption_heading(host).class(accent));
+        header = header.push(
+            text::caption(title)
+                .width(Length::Fill)
+                .wrapping(cosmic::iced::widget::text::Wrapping::None),
+        );
+        if self
+            .workspace
+            .session
+            .tab_of(pane)
+            .is_some_and(|tab| tab.broadcast)
+        {
+            header =
+                header.push(text::caption("typing goes to all panes").class(theme::Text::Accent));
+        }
+        if info.is_some_and(|info| info.attention) {
+            header = header.push(text::caption("•").class(theme::Text::Accent));
+        }
+        if let Some((index, total)) = position {
+            let previous = button::icon(icon::from_name("go-previous-symbolic"))
+                .extra_small()
+                .on_press(Message::Step(false));
+            let next = button::icon(icon::from_name("go-next-symbolic"))
+                .extra_small()
+                .on_press(Message::Step(true));
+            header = header
+                .push(previous)
+                .push(text::caption(format!("{} of {total}", index + 1)))
+                .push(next);
+        }
+        let hide = button::icon(icon::from_name("window-minimize-symbolic"))
+            .extra_small()
+            .tooltip("Take the pane out of the tab; it keeps running")
+            .on_press(Message::Hide(pane.clone()));
+        let close = button::icon(icon::from_name("window-close-symbolic"))
+            .extra_small()
+            .tooltip("Close the pane and end its program")
+            .on_press(Message::Close(vec![pane.clone()]));
+        header = header.push(hide).push(close);
+
+        let background = self.workspace.scheme().palette.background;
+        let foreground = self.workspace.scheme().palette.foreground;
+        let header =
+            container(header)
+                .padding([1, 6])
+                .width(Length::Fill)
+                .class(theme::Container::custom(move |_| container::Style {
+                    background: Some(Background::Color(color(crate::paint::mix(
+                        background, foreground, 0.9,
+                    )))),
+                    ..container::Style::default()
+                }));
+        widget::mouse_area(header)
+            .on_press(Message::Focus(pane.clone()))
+            .into()
+    }
+
+    fn pane_body<'a>(
+        &'a self,
+        pane: &PaneRef,
+        shown: &'a Pane,
+        focused: bool,
+    ) -> Element<'a, Message> {
+        let host = self
+            .workspace
+            .hosts
+            .get(&pane.host)
+            .map_or("?", |host| host.name.as_str());
+        let message: Element<'a, Message> = match &shown.attachment {
+            Attachment::Attached | Attachment::Attaching => {
+                return self.terminal(pane, shown, focused);
+            }
+            Attachment::Waiting => {
+                let state = self.workspace.link(&pane.host).map(|link| &link.state);
+                let line = state.map_or_else(
+                    || format!("Waiting for {host}…"),
+                    |state| state_text(state, host),
+                );
+                let mut content = widget::column::with_capacity(2)
+                    .spacing(theme::spacing().space_s)
+                    .align_x(Alignment::Center)
+                    .push(text::body(line));
+                if matches!(state, Some(State::Offline { .. })) {
+                    content = content.push(
+                        button::standard("Connect now")
+                            .on_press(Message::Connect(pane.host.clone())),
+                    );
+                }
+                content.into()
+            }
+            Attachment::Held(holder) | Attachment::TakenOver(holder) => {
+                let line = if matches!(shown.attachment, Attachment::Held(_)) {
+                    format!("This pane is in use on {}.", holder.name)
+                } else {
+                    format!("{} took this pane over.", holder.name)
+                };
+                widget::column::with_capacity(2)
+                    .spacing(theme::spacing().space_s)
+                    .align_x(Alignment::Center)
+                    .push(text::body(line))
+                    .push(
+                        button::suggested("Use it here").on_press(Message::TakeOver(pane.clone())),
+                    )
+                    .into()
+            }
+        };
+        let background = self.workspace.scheme().palette.background;
+        let foreground = self.workspace.scheme().palette.foreground;
+        let body = container(message)
+            .center(Length::Fill)
+            .class(theme::Container::custom(move |_| container::Style {
+                background: Some(Background::Color(color(background))),
+                text_color: Some(color(foreground)),
+                ..container::Style::default()
+            }));
+        widget::mouse_area(body)
+            .on_press(Message::Focus(pane.clone()))
+            .into()
+    }
+
+    fn terminal<'a>(
+        &'a self,
+        pane: &PaneRef,
+        shown: &'a Pane,
+        focused: bool,
+    ) -> Element<'a, Message> {
+        let colors = Colors {
+            scheme: self.workspace.scheme(),
+            changed: &shown.frame.palette,
+        };
+        let shaped = self.shaped.get(pane).unwrap_or(&self.blank);
+        let target = pane.clone();
+        let terminal = Terminal::new(
+            &shown.frame,
+            shaped,
+            &self.typeface,
+            colors,
+            move |happened| Message::Pane(target.clone(), happened),
+        )
+        .focused(focused)
+        .keyboard(focused && self.workspace.terminal_has_keyboard());
+
+        let ended = match self.workspace.info(pane).map(|info| &info.status) {
+            Some(PaneStatus::Exited {
+                code: Some(code), ..
+            }) => format!("The program ended with code {code}."),
+            Some(PaneStatus::Exited {
+                signal: Some(signal),
+                ..
+            }) => {
+                format!("The program was ended by signal {signal}.")
+            }
+            Some(PaneStatus::Exited { .. }) => "The program ended.".to_owned(),
+            Some(PaneStatus::Failed(reason)) => {
+                format!("The program could not be started: {reason}")
+            }
+            Some(PaneStatus::Running { .. }) | None => return terminal.into(),
+        };
+        let line = widget::row::with_capacity(3)
+            .spacing(theme::spacing().space_xs)
+            .align_y(Alignment::Center)
+            .push(text::body(ended).width(Length::Fill))
+            .push(button::standard("Run again").on_press(Message::Respawn(pane.clone())))
+            .push(button::standard("Close").on_press(Message::Close(vec![pane.clone()])));
+        widget::column::with_capacity(2)
+            .push(terminal)
+            .push(bar(line.into()))
+            .into()
+    }
+
+    fn search_bar(search: &SearchBar) -> Element<'_, Message> {
+        let input = widget::search_input("Find in the pane", search.pattern.as_str())
+            .id(search_id())
+            .on_input(Message::SearchPattern)
+            .on_submit(|_| Message::Find(true))
+            .width(Length::Fill);
+        let mut line = widget::row::with_capacity(8)
+            .spacing(theme::spacing().space_xs)
+            .align_y(Alignment::Center)
+            .push(input);
+        if search.found == Some(false) {
+            line = line.push(text::caption("Not found"));
+        }
+        line = line
+            .push(
+                widget::checkbox(search.regex)
+                    .label("Regex")
+                    .on_toggle(Message::SearchRegex),
+            )
+            .push(
+                widget::checkbox(search.case_sensitive)
+                    .label("Match case")
+                    .on_toggle(Message::SearchCase),
+            )
+            .push(
+                button::icon(icon::from_name("go-up-symbolic"))
+                    .tooltip("Earlier match")
+                    .on_press(Message::Find(true)),
+            )
+            .push(
+                button::icon(icon::from_name("go-down-symbolic"))
+                    .tooltip("Later match")
+                    .on_press(Message::Find(false)),
+            )
+            .push(
+                button::icon(icon::from_name("window-close-symbolic"))
+                    .on_press(Message::Act(Action::Search)),
+            );
+        bar(line.into())
+    }
+
+    /// The dialog in front of everything.
+    pub(crate) fn dialog_view<'a>(&'a self, dialog: &'a Dialog) -> Element<'a, Message> {
+        let cancel = button::standard("Cancel").on_press(Message::Dismiss);
+        let input = |label: String, field: String, value: &'a str, first: bool| {
+            let mut input = text_input(label, value)
+                .on_input(move |text| Message::EditDialog(field.clone(), text))
+                .on_submit(|_| Message::Confirm);
+            if first {
+                input = input.id(dialog_id());
+            }
+            input
+        };
+        match dialog {
+            Dialog::ConfirmClose { panes, running } => {
+                let title = if panes.len() == 1 {
+                    "Close the pane?".to_owned()
+                } else {
+                    format!("Close {} panes?", panes.len())
+                };
+                widget::dialog()
+                    .title(title)
+                    .body(format!("This ends what is running: {}", running.join(", ")))
+                    .primary_action(button::destructive("Close").on_press(Message::Confirm))
+                    .secondary_action(cancel)
+                    .into()
+            }
+            Dialog::ConfirmPaste {
+                text: pasted, risk, ..
+            } => {
+                let why = match risk {
+                    PasteRisk::ControlCharacters => {
+                        "The text contains control characters, which a program may take as commands."
+                            .to_owned()
+                    }
+                    PasteRisk::Multiline { lines } => {
+                        format!("The text has {lines} lines, and a shell would run each as it arrives.")
+                    }
+                    PasteRisk::Large { bytes } => format!("The text is {bytes} bytes long."),
+                };
+                let preview = text::monotext(shortened(pasted, PASTE_PREVIEW_LENGTH));
+                widget::dialog()
+                    .title("Paste this text?")
+                    .body(why)
+                    .control(widget::scrollable(preview).height(Length::Shrink))
+                    .primary_action(button::suggested("Paste").on_press(Message::Confirm))
+                    .secondary_action(cancel)
+                    .into()
+            }
+            Dialog::RenameTab { name, .. } | Dialog::RenamePane { name, .. } => {
+                let title = if matches!(dialog, Dialog::RenameTab { .. }) {
+                    "Name of the tab"
+                } else {
+                    "Name of the pane"
+                };
+                widget::dialog()
+                    .title(title)
+                    .control(input("Name".to_owned(), "name".to_owned(), name, true))
+                    .primary_action(button::suggested("Rename").on_press(Message::Confirm))
+                    .secondary_action(cancel)
+                    .into()
+            }
+            Dialog::Parameters { command, values } => {
+                let title = self
+                    .workspace
+                    .library
+                    .commands
+                    .iter()
+                    .find(|saved| saved.id == *command)
+                    .map_or("Command", |saved| saved.title.as_str());
+                let fields = values.iter().enumerate().map(
+                    |(index, (name, value))| -> Element<'_, Message> {
+                        widget::column::with_capacity(2)
+                            .push(text::caption(name.as_str()))
+                            .push(input(name.clone(), name.clone(), value, index == 0))
+                            .into()
+                    },
+                );
+                let fields =
+                    widget::column::with_children(fields).spacing(theme::spacing().space_xs);
+                widget::dialog()
+                    .title(title)
+                    .control(fields)
+                    .primary_action(button::suggested("Run").on_press(Message::Confirm))
+                    .secondary_action(cancel)
+                    .into()
+            }
+        }
+    }
+}
+
+/// A line of controls under the panes.
+fn bar(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content)
+        .padding([2, 8])
+        .width(Length::Fill)
+        .class(theme::Container::custom(|theme| {
+            let cosmic = theme.cosmic();
+            container::Style {
+                background: Some(Background::Color(cosmic.bg_component_color().into())),
+                text_color: Some(cosmic.on_bg_color().into()),
+                border: Border::default(),
+                ..container::Style::default()
+            }
+        }))
+        .apply(Element::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn long_names_are_cut_with_a_mark() {
+        assert_eq!(shortened("build", 18), "build");
+        assert_eq!(shortened("a-very-long-tab-name-indeed", 10), "a-very-lo…");
+        assert_eq!(shortened("日本語のタブ", 4), "日本語…");
+    }
+
+    #[test]
+    fn states_of_a_link_read_as_sentences() {
+        assert_eq!(
+            state_text(&State::Connecting, "build box"),
+            "Connecting to build box…"
+        );
+        let offline = State::Offline {
+            reason: "ssh: no route to host.".to_owned(),
+            retry: None,
+        };
+        assert_eq!(
+            state_text(&offline, "build box"),
+            "build box is not connected: ssh: no route to host."
+        );
+    }
+}

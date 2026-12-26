@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.IllyaYalovyy.rttx</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>rttx</name>
+  <summary>A tiling terminal whose panes keep running on their hosts</summary>
+  <developer id="io.github.illyayalovyy">
+    <name>Illya Yalovyy</name>
+  </developer>
+  <description>
+    <p>
+      rttx is a tiling terminal for the COSMIC desktop. Every pane runs on a
+      small server on its host, this computer or one reached with ssh, and
+      the server keeps the pane's program, screen and scrollback when the
+      window closes, the connection drops or the server itself is updated.
+    </p>
+    <ul>
+      <li>One tab can hold panes of several hosts.</li>
+      <li>The server is installed and updated on remote hosts by itself.</li>
+      <li>After a reboot of a host, commands start again by rules you set.</li>
+      <li>Saved places and commands, with placeholders and shortcuts.</li>
+      <li>On small screens a tab shows one pane at a time instead of
+      squeezing all of them, and the tools stay out of the way in a
+      drawer.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.IllyaYalovyy.rttx.desktop</launchable>
+  <url type="homepage">https://github.com/IllyaYalovyy/rttx</url>
+  <url type="bugtracker">https://github.com/IllyaYalovyy/rttx/issues</url>
+  <url type="vcs-browser">https://github.com/IllyaYalovyy/rttx</url>
+  <provides>
+    <binary>rttx</binary>
+    <binary>rttx-server</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

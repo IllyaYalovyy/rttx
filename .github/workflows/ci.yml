@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [mainline, iced]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: just ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # What libcosmic links against, and the fonts and the shell the tests use.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libxkbcommon-dev pkg-config fonts-dejavu-core fontconfig
+      # rustup reads rust-toolchain.toml: the pinned compiler, its components
+      # and the musl target.
+      - name: Install the toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest,cargo-deny,cargo-machete,typos-cli
+      - run: just ci
+      - name: Build the server as deployed
+        run: just server
