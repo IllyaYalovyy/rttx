@@ -17,7 +17,7 @@ use cosmic::iced::keyboard::{self, Modifiers};
 use cosmic::iced::{Border, Color, Element, Event, Length, Point, Rectangle, Size, mouse, window};
 use cosmic::{Renderer, Theme};
 use rttx_proto::input::{
-    CellSide, KeyEvent, KeyKind, MouseButton, MouseEvent, MouseKind, WheelEvent,
+    CellSide, KeyEvent, KeyKind, Mods, MouseButton, MouseEvent, MouseKind, WheelEvent,
 };
 use rttx_proto::screen::{CursorShape, Frame, Modes, Rgb, Size as Cells, Span};
 
@@ -50,6 +50,15 @@ pub(crate) enum Happened {
     Text(String),
     /// A link was chosen.
     Link(String),
+    /// The menu was asked for.
+    Menu {
+        /// Where, in pixels from the widget's top left corner.
+        at: (f32, f32),
+        /// The link under the pointer.
+        link: Option<String>,
+    },
+    /// A press that only says that whatever is open should close.
+    Dismiss,
 }
 
 /// How many cells fit a widget of the given size.
@@ -95,6 +104,7 @@ pub(crate) struct Terminal<'a, Message> {
     colors: Colors<'a>,
     focused: bool,
     keyboard: bool,
+    inert: bool,
     on: Box<dyn Fn(Happened) -> Message + 'a>,
 }
 
@@ -114,8 +124,17 @@ impl<'a, Message> Terminal<'a, Message> {
             colors,
             focused: false,
             keyboard: false,
+            inert: false,
             on: Box::new(on),
         }
+    }
+
+    /// Whether something lies open over the panes, a menu for one: a
+    /// press then closes it, and is nothing to the pane.
+    #[must_use]
+    pub(crate) const fn inert(mut self, inert: bool) -> Self {
+        self.inert = inert;
+        self
     }
 
     /// Whether the pane is the one the user works in.
@@ -210,10 +229,24 @@ struct State {
     composing: Option<String>,
 }
 
+/// The modifiers a program is told with a mouse event. Shift with the
+/// right button is how a click gets past the menu to the program: it is
+/// no part of what the program is told.
+fn told_mods(kind: MouseKind, held: Mods) -> Mods {
+    let right = Some(MouseButton::Right);
+    let past_menu = match kind {
+        MouseKind::Press { button, .. } | MouseKind::Release(button) => Some(button) == right,
+        MouseKind::Move(button) => button == right,
+    };
+    if past_menu { held - Mods::SHIFT } else { held }
+}
+
 /// What a button going down turned out to be.
 enum Pressed {
     /// The choice of a link.
     Link(String),
+    /// The wish for the menu, with the link under the pointer.
+    Menu(Option<String>),
     /// A click for the pane: the first, second or third in a row.
     Clicks(u8),
 }
@@ -411,7 +444,8 @@ impl<Message> Terminal<'_, Message> {
             mouse::Button::Right => Some(MouseButton::Right),
             _ => None,
         };
-        let tell = |shell: &mut Shell<'_, Message>, kind, (col, row, side)| {
+        let tell = |shell: &mut Shell<'_, Message>, kind: MouseKind, (col, row, side)| {
+            let mods = told_mods(kind, mods);
             let event = MouseEvent {
                 kind,
                 col,
@@ -428,9 +462,18 @@ impl<Message> Terminal<'_, Message> {
                 else {
                     return;
                 };
+                if self.inert {
+                    shell.publish((self.on)(Happened::Dismiss));
+                    shell.capture_event();
+                    return;
+                }
                 let cell = self.cell_at(bounds, position);
                 match self.press(state, button, cell) {
                     Pressed::Link(link) => shell.publish((self.on)(Happened::Link(link))),
+                    Pressed::Menu(link) => {
+                        let at = (position.x - bounds.x, position.y - bounds.y);
+                        shell.publish((self.on)(Happened::Menu { at, link }));
+                    }
                     Pressed::Clicks(clicks) => {
                         tell(shell, MouseKind::Press { button, clicks }, cell);
                     }
@@ -507,6 +550,15 @@ impl<Message> Terminal<'_, Message> {
             .and_then(|line| link_at(line, col));
         if let Some(link) = link {
             return Pressed::Link(link);
+        }
+        // The right button opens the menu; with Shift it is the program's.
+        if button == MouseButton::Right && !state.modifiers.shift() {
+            let link = self
+                .frame
+                .lines
+                .get(usize::from(row))
+                .and_then(|line| link_at(line, col));
+            return Pressed::Menu(link);
         }
 
         let now = Instant::now();
@@ -973,6 +1025,67 @@ mod tests {
                 (MouseKind::Release(left), 9, 2, CellSide::Right),
             ]
         );
+    }
+
+    #[test]
+    fn the_right_button_asks_for_the_menu_and_with_shift_it_is_the_programs() {
+        let shown = Shown::new(&["see https://example.org now"]);
+        let mut stage = Stage::new(shown.size(), shown.widget());
+        stage.take();
+        let (x, y) = shown.middle(8, 0);
+        stage.point_at(x, y);
+        stage.button(mouse::Button::Right, true);
+        stage.button(mouse::Button::Right, false);
+        assert_eq!(
+            stage.take(),
+            vec![Happened::Menu {
+                at: (x, y),
+                link: Some("https://example.org".to_owned()),
+            }],
+            "the pane is told nothing of the press, nor of its release"
+        );
+
+        stage.send([Event::Keyboard(keyboard::Event::ModifiersChanged(
+            Modifiers::SHIFT,
+        ))]);
+        stage.button(mouse::Button::Right, true);
+        stage.button(mouse::Button::Right, false);
+        let events: Vec<(MouseKind, Mods)> = stage
+            .take()
+            .into_iter()
+            .map(|happened| match happened {
+                Happened::Mouse(event) => (event.kind, event.mods),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let right = MouseButton::Right;
+        assert_eq!(
+            events,
+            vec![
+                (
+                    MouseKind::Press {
+                        button: right,
+                        clicks: 1
+                    },
+                    Mods::empty()
+                ),
+                (MouseKind::Release(right), Mods::empty()),
+            ],
+            "Shift got the click past the menu and is not told to the program"
+        );
+    }
+
+    #[test]
+    fn while_something_lies_open_a_press_only_closes_it() {
+        let shown = Shown::new(&["hello world"]);
+        let mut stage = Stage::new(shown.size(), shown.widget().inert(true));
+        stage.take();
+        let (x, y) = shown.middle(3, 0);
+        stage.point_at(x, y);
+        let statuses = stage.button(mouse::Button::Left, true);
+        stage.button(mouse::Button::Left, false);
+        assert_eq!(statuses, vec![Status::Captured]);
+        assert_eq!(stage.take(), vec![Happened::Dismiss]);
     }
 
     #[test]

@@ -53,6 +53,11 @@ fn stepper<'a>(value: f32, step: f32, change: impl Fn(f32) -> Change) -> Element
         .into()
 }
 
+/// The field for the computer to connect to, to give it the keyboard.
+pub(crate) fn host_id() -> widget::Id {
+    widget::Id::new("host")
+}
+
 /// How wide the tools are where the window has the room.
 const TOOLS_WIDTH: f32 = 460.0;
 
@@ -189,14 +194,9 @@ impl App {
     }
 
     fn hosts_page(&self) -> Element<'_, Message> {
-        let mut sections: Vec<Element<'_, Message>> = self
-            .workspace
-            .hosts
-            .hosts
-            .iter()
-            .map(|host| self.host_section(host))
-            .collect();
-        sections.push(self.new_host_form());
+        let mut sections = vec![self.new_host_form()];
+        let hosts = &self.workspace.hosts.hosts;
+        sections.extend(hosts.iter().map(|host| self.host_section(host)));
         settings::view_column(sections).into()
     }
 
@@ -285,34 +285,59 @@ impl App {
         section.into()
     }
 
+    /// Where another computer is connected to: what `ssh` calls it is
+    /// all that has to be said.
     fn new_host_form(&self) -> Element<'_, Message> {
         let forms = &self.forms;
-        settings::section()
-            .title("New host")
-            .add(settings::item_row(vec![field(
-                "Name",
-                &forms.host_name,
-                Field::HostName,
-            )]))
-            .add(settings::item_row(vec![field(
-                "user@host, or a name from the ssh configuration",
-                &forms.host_destination,
-                Field::HostDestination,
-            )]))
+        let destination = text_input("user@host", &forms.host_destination)
+            .id(host_id())
+            .on_input(|text| Message::Form(Field::HostDestination, text))
+            .on_submit(|_| Message::AddHost);
+        let mut section = settings::section()
+            .title("Connect to another computer")
             .add(settings::item_row(vec![
-                field("Port", &forms.host_port, Field::HostPort),
-                field("Key file", &forms.host_identity, Field::HostIdentity),
-            ]))
-            .add(settings::item_row(vec![field(
-                "Through host",
-                &forms.host_jump,
-                Field::HostJump,
-            )]))
-            .add(settings::item_row(vec![
-                text::caption("Hosts are reached with ssh and a key; passwords are not asked for.")
-                    .width(Length::Fill)
+                destination.into(),
+                button::suggested("Connect")
+                    .on_press(Message::AddHost)
                     .into(),
-                button::suggested("Add").on_press(Message::AddHost).into(),
+            ]))
+            .add(settings::item_row(vec![
+                text::caption(
+                    "As for ssh: user@host, or a name from ~/.ssh/config. It is reached \
+                     with a key or the ssh agent, never with a typed password. The first \
+                     time, rttx copies its server there, into ~/.local/share/rttx. A tab \
+                     opens as soon as it is connected.",
+                )
+                .width(Length::Fill)
+                .into(),
+            ]));
+        if forms.host_options {
+            section = section
+                .add(settings::item_row(vec![field(
+                    "Name to show, if not the above",
+                    &forms.host_name,
+                    Field::HostName,
+                )]))
+                .add(settings::item_row(vec![
+                    field("Port", &forms.host_port, Field::HostPort),
+                    field("Key file", &forms.host_identity, Field::HostIdentity),
+                ]))
+                .add(settings::item_row(vec![field(
+                    "Through host (ProxyJump)",
+                    &forms.host_jump,
+                    Field::HostJump,
+                )]));
+        }
+        let options = if forms.host_options {
+            "Fewer options"
+        } else {
+            "Name, port, key file, jump host…"
+        };
+        section
+            .add(settings::item_row(vec![
+                button::text(options)
+                    .on_press(Message::HostOptions(!forms.host_options))
+                    .into(),
             ]))
             .into()
     }
@@ -416,6 +441,11 @@ impl App {
         let current = &self.workspace.settings;
         settings::section()
             .title("Clipboard")
+            .add(toggle(
+                "Ctrl+C copies what is selected, Ctrl+V pastes",
+                current.smart_clipboard,
+                Change::SmartClipboard,
+            ))
             .add(toggle(
                 "Selecting copies",
                 current.copy_on_select,

@@ -17,6 +17,9 @@
 //!   back where it was: each table has an [`Unknown`] for it.
 //! - A choice among named values may get more names. One that this build
 //!   does not know is kept as the text it is, and treated as the default.
+//! - A field added after the first build is left out of the file while it
+//!   has its default: a build writes for the values an earlier build knew
+//!   the very text that build wrote.
 //! - The name and the meaning of a field never change. What replaces a
 //!   field gets a new name.
 //! - A file that cannot be read is not written over: see [`set_aside`].

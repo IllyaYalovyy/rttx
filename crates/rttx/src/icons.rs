@@ -10,8 +10,8 @@ pub(crate) enum Icon {
     Add,
     /// End or dismiss.
     Close,
-    /// Put aside without ending.
-    Hide,
+    /// More to do, in a menu.
+    More,
     /// More to choose from.
     Menu,
     /// The list of tabs.
@@ -34,6 +34,16 @@ pub(crate) enum Icon {
     Server,
     /// Look for something.
     Search,
+    /// A new pane to the right of this one.
+    SplitRight,
+    /// A new pane below this one.
+    SplitDown,
+    /// Let one pane fill the tab.
+    Zoom,
+    /// Show all panes of the tab again.
+    Restore,
+    /// What is typed goes to every pane of the tab.
+    Broadcast,
 }
 
 impl Icon {
@@ -41,7 +51,7 @@ impl Icon {
         match self {
             Self::Add => include_bytes!("../icons/add.svg"),
             Self::Close => include_bytes!("../icons/close.svg"),
-            Self::Hide => include_bytes!("../icons/hide.svg"),
+            Self::More => include_bytes!("../icons/more.svg"),
             Self::Menu => include_bytes!("../icons/menu.svg"),
             Self::Sidebar => include_bytes!("../icons/sidebar.svg"),
             Self::Previous => include_bytes!("../icons/previous.svg"),
@@ -53,6 +63,11 @@ impl Icon {
             Self::Computer => include_bytes!("../icons/computer.svg"),
             Self::Server => include_bytes!("../icons/server.svg"),
             Self::Search => include_bytes!("../icons/search.svg"),
+            Self::SplitRight => include_bytes!("../icons/split-right.svg"),
+            Self::SplitDown => include_bytes!("../icons/split-down.svg"),
+            Self::Zoom => include_bytes!("../icons/zoom.svg"),
+            Self::Restore => include_bytes!("../icons/restore.svg"),
+            Self::Broadcast => include_bytes!("../icons/broadcast.svg"),
         }
     }
 

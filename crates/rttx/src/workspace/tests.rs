@@ -6,14 +6,15 @@ use rttx_model::colors::nightfall;
 use rttx_model::hosts::{HostKey, HostKind, Hosts};
 use rttx_model::keymap::Action;
 use rttx_model::layout::{Axis, PaneRef, Rect};
-use rttx_model::library::{Command, Library, Parameter, Place};
+use rttx_model::library::{Command, Library, Parameter, Place, RunMode};
 use rttx_model::session::{Session, Visible};
 use rttx_model::settings::RerunRule;
 use rttx_model::settings::Settings;
 use rttx_proto::Hello;
 use rttx_proto::ids::{ClientId, PaneId};
 use rttx_proto::input::{
-    CellSide, Input, Key, KeyEvent, Mods, MouseButton, MouseEvent, MouseKind, NamedKey,
+    CellSide, Input, Key, KeyEvent, KeyKind, Mods, MouseButton, MouseEvent, MouseKind, NamedKey,
+    SelectionCommand,
 };
 use rttx_proto::message::{
     ClientInfo, DetachReason, Error, Event, PaneInfo, PaneStatus, Request, Response,
@@ -843,9 +844,10 @@ fn copying_cleans_the_text_and_a_finished_selection_can_copy_itself() {
     let (mut workspace, pane) = with_one_pane();
     workspace.act(Action::Copy);
     let effects = workspace.take_effects();
-    let [Effect::Request { purpose, .. }] = effects.as_slice() else {
-        panic!("expected a request: {effects:?}");
+    let [Effect::Request { purpose, .. }, Effect::Input { input, .. }] = effects.as_slice() else {
+        panic!("expected a request and the end of the selection: {effects:?}");
     };
+    assert_eq!(*input, Input::Selection(SelectionCommand::Clear));
     let text = Ok(Response::Text(Some("ls   \nnext".to_owned())));
     workspace.answer(&local(), purpose.clone(), text);
     assert_eq!(
@@ -1068,4 +1070,314 @@ fn notifications_are_for_panes_the_user_is_not_looking_at() {
             body: "make".to_owned()
         }]
     );
+}
+
+/// Shows a frame in which the first four cells are selected, with the
+/// given modes on.
+fn select(workspace: &mut Workspace, pane: &PaneRef, modes: Modes, selected: bool, seq: u64) {
+    let mut update = frame_with("selected", seq);
+    update.modes = modes;
+    if selected {
+        update.selection = vec![Span {
+            row: 0,
+            start: 0,
+            end: 4,
+        }];
+    }
+    let event = Event::Frame {
+        pane: pane.pane,
+        update,
+    };
+    workspace.link_event(&pane.host, LinkEvent::Server(event));
+    workspace.take_effects();
+}
+
+fn released(key: Key, mods: Mods) -> KeyEvent {
+    KeyEvent {
+        kind: KeyKind::Release,
+        ..KeyEvent::press(key, mods)
+    }
+}
+
+#[test]
+fn with_the_smart_clipboard_ctrl_c_copies_a_selection_and_ctrl_v_pastes() {
+    let (mut workspace, pane) = with_one_pane();
+    let ctrl_c = chord(Mods::CTRL, Key::Char('c'));
+    let ctrl_v = chord(Mods::CTRL, Key::Char('v'));
+    select(&mut workspace, &pane, Modes::empty(), true, 1);
+
+    // Unless asked for, the keys are the program's whatever is selected.
+    workspace.key(ctrl_c.clone());
+    workspace.key(ctrl_v.clone());
+    assert_eq!(
+        inputs(&workspace.take_effects()),
+        [
+            (pane.clone(), Input::Key(ctrl_c.clone())),
+            (pane.clone(), Input::Key(ctrl_v.clone()))
+        ]
+    );
+
+    workspace.change_settings(|settings| settings.smart_clipboard = true);
+    workspace.take_effects();
+    workspace.key(ctrl_c.clone());
+    let effects = workspace.take_effects();
+    assert_eq!(
+        requests(&effects),
+        [(local(), Request::CopySelection { pane: pane.pane })]
+    );
+    assert_eq!(
+        inputs(&effects),
+        [(pane.clone(), Input::Selection(SelectionCommand::Clear))],
+        "the selection is let go of, and nothing interrupts the program"
+    );
+    // Neither is the key's release the program's.
+    workspace.key(released(Key::Char('c'), Mods::CTRL));
+    assert_eq!(workspace.take_effects(), []);
+
+    // With nothing selected the key interrupts, as in every terminal.
+    select(&mut workspace, &pane, Modes::empty(), false, 2);
+    workspace.key(ctrl_c.clone());
+    workspace.key(released(Key::Char('c'), Mods::CTRL));
+    assert_eq!(
+        inputs(&workspace.take_effects()),
+        [
+            (pane.clone(), Input::Key(ctrl_c)),
+            (
+                pane.clone(),
+                Input::Key(released(Key::Char('c'), Mods::CTRL))
+            )
+        ]
+    );
+
+    workspace.key(ctrl_v);
+    assert_eq!(
+        workspace.take_effects(),
+        [Effect::Paste {
+            pane: pane.clone(),
+            primary: false
+        }]
+    );
+
+    // With more held than Ctrl the keys are what they always were.
+    let both = Mods::CTRL | Mods::ALT;
+    workspace.key(chord(both, Key::Char('v')));
+    assert_eq!(
+        inputs(&workspace.take_effects()),
+        [(pane, Input::Key(chord(both, Key::Char('v'))))]
+    );
+}
+
+#[test]
+fn copying_nothing_says_once_how_to_select_where_a_program_has_the_mouse() {
+    let (mut workspace, pane) = with_one_pane();
+    select(&mut workspace, &pane, Modes::empty(), false, 1);
+    workspace.act(Action::Copy);
+    assert_eq!(workspace.notice, None, "a shell: nothing to explain");
+
+    select(&mut workspace, &pane, Modes::MOUSE_REPORT, false, 2);
+    workspace.act(Action::Copy);
+    let hint = workspace.notice.take().expect("a hint");
+    assert!(hint.contains("hold Shift while dragging"), "{hint}");
+    workspace.act(Action::Copy);
+    assert_eq!(workspace.notice, None, "said once for a pane");
+}
+
+#[test]
+fn a_paste_of_several_lines_can_go_in_as_one() {
+    let (mut workspace, pane) = with_one_pane();
+    workspace.take_effects();
+    workspace.paste(&pane, "make clean \n  make -j8\n".to_owned());
+    assert!(matches!(
+        workspace.dialog,
+        Some(Dialog::ConfirmPaste { .. })
+    ));
+    workspace.paste_as_one_line();
+    assert_eq!(workspace.dialog, None);
+    assert_eq!(
+        inputs(&workspace.take_effects()),
+        [(pane, Input::Paste("make clean make -j8".to_owned()))]
+    );
+
+    // Another question is not answered by it.
+    workspace.act(Action::RenameTab);
+    workspace.paste_as_one_line();
+    assert!(matches!(workspace.dialog, Some(Dialog::RenameTab { .. })));
+}
+
+#[test]
+fn a_host_that_is_added_gets_a_tab_as_soon_as_it_is_connected() {
+    let (mut workspace, _) = with_one_pane();
+    workspace.toggle_tools(Tools::Hosts);
+    let build = workspace.add_host("build", HostKind::ssh("ci@build.example"));
+    workspace.new_tab_when_connected(&build);
+    let effects = workspace.take_effects();
+    assert!(
+        effects.contains(&Effect::Open(build.clone())),
+        "{effects:?}"
+    );
+    assert_eq!(requests(&effects), [], "nothing to ask of it yet");
+    assert_eq!(workspace.session.tabs.len(), 1);
+
+    connect(&mut workspace, &build, &[]);
+    let created = serve(&mut workspace);
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].host, build);
+    assert_eq!(workspace.session.tabs.len(), 2);
+    assert_eq!(workspace.focused(), Some(&created[0]));
+    assert_eq!(workspace.tools, None, "the list of hosts has done its work");
+
+    // Connected again later, it gets no further tab.
+    connect(&mut workspace, &build, &[created[0].pane]);
+    assert_eq!(serve(&mut workspace), []);
+}
+
+#[test]
+fn a_tab_asked_for_on_a_host_that_gave_up_does_not_open_later() {
+    let (mut workspace, _) = with_one_pane();
+    let build = workspace.add_host("build", HostKind::ssh("ci@build.example"));
+    workspace.new_tab(&build);
+    assert!(
+        workspace.notice.take().is_some(),
+        "the user is told to wait"
+    );
+    workspace.take_effects();
+
+    let gave_up = State::Offline {
+        reason: "Permission denied.".to_owned(),
+        retry: None,
+    };
+    workspace.link_event(&build, LinkEvent::State(gave_up));
+    connect(&mut workspace, &build, &[]);
+    assert_eq!(serve(&mut workspace), []);
+
+    // While it is only trying again, the tab is still wanted.
+    workspace.new_tab(&build);
+    let trying = State::Offline {
+        reason: "No route to host.".to_owned(),
+        retry: Some(std::time::Duration::from_secs(2)),
+    };
+    workspace.link_event(&build, LinkEvent::State(trying));
+    connect(&mut workspace, &build, &[]);
+    assert_eq!(serve(&mut workspace).len(), 1);
+}
+
+#[test]
+fn a_command_saved_for_a_pane_of_its_own_is_typed_into_a_new_one() {
+    let (mut workspace, first) = with_one_pane();
+    let mut watch = Command::new("Watch", "tail -f log");
+    watch.run_mode = RunMode::RunInNewPane;
+    let id = watch.id;
+    workspace.put_command(watch);
+    workspace.take_effects();
+
+    workspace.run_command(id);
+    let mut typed = Vec::new();
+    let mut created = Vec::new();
+    // Answer as a server would, keeping what is sent to panes meanwhile.
+    loop {
+        let effects = workspace.take_effects();
+        if effects.is_empty() {
+            break;
+        }
+        typed.extend(inputs(&effects));
+        for effect in effects {
+            let Effect::Request {
+                host,
+                request,
+                purpose,
+            } = effect
+            else {
+                continue;
+            };
+            match request {
+                Request::CreatePane(_) => {
+                    let pane = info(PaneId::new());
+                    created.push(PaneRef::new(host.clone(), pane.id));
+                    workspace.answer(&host, purpose, Ok(Response::Pane(pane)));
+                }
+                Request::Attach { pane, .. } => {
+                    workspace.answer(&host, purpose, Ok(Response::Pane(info(pane))));
+                }
+                _ => {}
+            }
+        }
+    }
+    let [new] = created.as_slice() else {
+        panic!("expected one new pane: {created:?}");
+    };
+    assert_ne!(*new, first);
+    assert!(
+        typed.contains(&(new.clone(), Input::Text("tail -f log\r".to_owned()))),
+        "{typed:?}"
+    );
+    assert!(
+        !typed.iter().any(|(pane, _)| *pane == first),
+        "nothing is typed into the pane the command was chosen in: {typed:?}"
+    );
+    assert_eq!(workspace.session.tabs.len(), 1, "it is a split of the tab");
+}
+
+#[test]
+fn an_open_menu_takes_the_keyboard_and_escape_closes_it_first() {
+    let (mut workspace, pane) = with_one_pane();
+    workspace.take_effects();
+    let menu = Menu::Pane {
+        pane,
+        at: Some((10.0, 10.0)),
+        link: None,
+    };
+    workspace.toggle_menu(menu.clone());
+    assert!(!workspace.terminal_has_keyboard());
+    workspace.stray_key(KeyEvent::char('x'));
+    assert_eq!(inputs(&workspace.take_effects()), []);
+
+    workspace.act(Action::RenamePane);
+    workspace.stray_key(KeyEvent::press(Key::Named(NamedKey::Escape), Mods::empty()));
+    assert_eq!(workspace.menu, None);
+    assert!(workspace.dialog.is_some(), "one thing closes at a time");
+
+    // Asked for twice, a menu closes.
+    workspace.dismiss();
+    workspace.toggle_menu(menu.clone());
+    workspace.toggle_menu(menu);
+    assert_eq!(workspace.menu, None);
+}
+
+#[test]
+fn tabs_can_be_moved_detached_and_closed_but_one() {
+    let (mut workspace, first) = with_one_pane();
+    workspace.act(Action::NewTab);
+    let second = serve(&mut workspace).pop().unwrap();
+    workspace.act(Action::NewTab);
+    let third = serve(&mut workspace).pop().unwrap();
+    let ids: Vec<_> = workspace.session.tabs.iter().map(|tab| tab.id).collect();
+    let order = |workspace: &Workspace| -> Vec<_> {
+        workspace.session.tabs.iter().map(|tab| tab.id).collect()
+    };
+
+    workspace.move_tab(ids[2], false);
+    assert_eq!(order(&workspace), [ids[0], ids[2], ids[1]]);
+    workspace.move_tab(ids[0], false);
+    assert_eq!(order(&workspace), [ids[0], ids[2], ids[1]], "already first");
+    workspace.move_tab(ids[0], true);
+    assert_eq!(order(&workspace), [ids[2], ids[0], ids[1]]);
+    workspace.move_tab(ids[1], true);
+    assert_eq!(order(&workspace), [ids[2], ids[0], ids[1]], "already last");
+    workspace.take_effects();
+
+    // A detached tab leaves the list; its pane is not closed.
+    workspace.hide_tab(ids[1]);
+    let effects = workspace.take_effects();
+    assert_eq!(
+        requests(&effects),
+        [(local(), Request::Detach { pane: second.pane })]
+    );
+    assert_eq!(order(&workspace), [ids[2], ids[0]]);
+
+    workspace.close_other_tabs(ids[2]);
+    assert_eq!(
+        requests(&workspace.take_effects()),
+        [(local(), Request::ClosePane { pane: first.pane })]
+    );
+    assert!(workspace.info(&third).is_some());
 }

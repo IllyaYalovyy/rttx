@@ -12,7 +12,7 @@ use rttx_proto::input::{Input, Key, KeyEvent, KeyKind, NamedKey, Scroll, Selecti
 use rttx_proto::message::Request;
 use uuid::Uuid;
 
-use super::{Dialog, Effect, Placement, Purpose, SearchBar, Stored, Tools, Workspace};
+use super::{Dialog, Effect, Menu, Placement, Purpose, SearchBar, Stored, Tools, Workspace};
 
 /// How far a resize shortcut moves a divider, as a part of its split.
 const RESIZE_STEP: f32 = 0.05;
@@ -97,8 +97,7 @@ impl Workspace {
             Action::ResizeDown => self.resize_towards(Direction::Down),
             Action::Copy => {
                 if let Some(pane) = focused {
-                    let request = Request::CopySelection { pane: pane.pane };
-                    self.request(&pane.host, request, Purpose::Copy { primary: false });
+                    self.copy(&pane);
                 }
             }
             Action::Paste | Action::PasteSelection => {
@@ -185,16 +184,20 @@ impl Workspace {
         )
     }
 
-    /// Opens a pane next to the focused one, on `host` or on the same host.
-    pub(crate) fn split(&mut self, axis: Axis, host: Option<&HostKey>) {
-        let host = host.cloned().unwrap_or_else(|| self.host_for_new_pane());
-        let placement = self
-            .session
+    /// The place next to the focused pane, or a new tab where there is none.
+    fn beside_focused(&self, axis: Axis) -> Placement {
+        self.session
             .active()
             .map_or(Placement::NewTab, |tab| Placement::Split {
                 tab: tab.id,
                 axis,
-            });
+            })
+    }
+
+    /// Opens a pane next to the focused one, on `host` or on the same host.
+    pub(crate) fn split(&mut self, axis: Axis, host: Option<&HostKey>) {
+        let host = host.cloned().unwrap_or_else(|| self.host_for_new_pane());
+        let placement = self.beside_focused(axis);
         self.create(&host, placement);
     }
 
@@ -319,7 +322,10 @@ impl Workspace {
     /// Dismisses whatever is in front: a leader sequence, the dialog, the
     /// search bar, the tools. Returns whether there was something.
     pub(crate) fn dismiss(&mut self) -> bool {
-        if self.leader.take().is_some() || self.dialog.take().is_some() {
+        if self.menu.take().is_some()
+            || self.leader.take().is_some()
+            || self.dialog.take().is_some()
+        {
             return true;
         }
         if self.search.is_some() {
@@ -327,6 +333,23 @@ impl Workspace {
             return true;
         }
         self.tools.take().is_some()
+    }
+
+    /// Opens a menu, or closes it if it is the open one.
+    pub(crate) fn toggle_menu(&mut self, menu: Menu) {
+        self.menu = if self.menu.as_ref() == Some(&menu) {
+            None
+        } else {
+            Some(menu)
+        };
+    }
+
+    /// Puts text on the clipboard.
+    pub(crate) fn copy_text(&mut self, text: String) {
+        self.effects.push(Effect::Copy {
+            text,
+            primary: false,
+        });
     }
 
     /// Changes the text being edited in the dialog in front.
@@ -376,8 +399,10 @@ impl Workspace {
         };
         match found.text_to_send(values) {
             Ok(text) if found.run_mode == RunMode::RunInNewPane => {
-                // Typed there once the new pane's shell is ready for it.
-                self.fail(format!("Open a pane and run: {}", text.trim_end()));
+                self.tools = None;
+                let host = self.host_for_new_pane();
+                let placement = self.beside_focused(Axis::Horizontal);
+                self.create_and_type(&host, placement, Some(text));
             }
             Ok(text) => {
                 self.tools = None;

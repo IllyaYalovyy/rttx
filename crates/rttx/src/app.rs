@@ -25,12 +25,17 @@ use uuid::Uuid;
 use crate::keys;
 use crate::terminal::Happened;
 use crate::text::{Shaped, Typeface};
-use crate::workspace::{Effect, Placement, Purpose, Stored, Stray, Tools, Workspace};
+use crate::workspace::{Effect, Menu, Placement, Purpose, Stored, Stray, Tools, Workspace};
 
 /// Schemes of links that are handed to the desktop to open.
 /// The size of a window that was never used before.
 pub(crate) const DEFAULT_WINDOW: Size = Size::new(1100.0, 720.0);
 const OPENED: [&str; 4] = ["https://", "http://", "ftp://", "mailto:"];
+
+/// Whether a link is of a kind that is handed to the desktop to open.
+pub(crate) fn can_open(link: &str) -> bool {
+    OPENED.iter().any(|scheme| link.starts_with(scheme))
+}
 
 /// What the application starts with.
 pub(crate) struct Flags {
@@ -91,6 +96,8 @@ pub(crate) enum Change {
     TrimOnCopy(bool),
     /// Programs may set the clipboard.
     ProgramsSetClipboard(bool),
+    /// Ctrl+C and Ctrl+V copy and paste.
+    SmartClipboard(bool),
     /// Risky pastes ask first.
     PasteGuard(bool),
     /// Closing a busy pane asks first.
@@ -150,6 +157,32 @@ pub(crate) enum Message {
     NewTab(HostKey),
     /// A new pane on a host, next to the focused one.
     Split(HostKey, Axis),
+    /// A shortcut's action for a pane, chosen with the pointer.
+    PaneAct(PaneRef, Action),
+    /// Open a menu, or close it if it is the open one.
+    Menu(Menu),
+    /// Close the open menu.
+    CloseMenu,
+    /// An entry of the open menu was chosen.
+    Chosen(Box<Self>),
+    /// Open a link.
+    OpenLink(String),
+    /// Put text on the clipboard.
+    CopyText(String),
+    /// Save a pane's directory as a place.
+    SavePlaceOf(PaneRef),
+    /// Ask for a tab's new name.
+    RenameTab(TabId),
+    /// Move a tab down the list, or up.
+    MoveTab(TabId, bool),
+    /// Take a tab out of the list; its panes keep running.
+    HideTab(TabId),
+    /// Close every tab but this one.
+    CloseOtherTabs(TabId),
+    /// Paste what the dialog asks about, as one line.
+    PasteOneLine,
+    /// Show the further fields for a new host, or hide them.
+    HostOptions(bool),
     /// Open a page of the tools.
     Tools(Tools),
     /// Say yes to the dialog.
@@ -205,6 +238,8 @@ pub(crate) struct Forms {
     pub(crate) host_identity: String,
     /// The host to go through.
     pub(crate) host_jump: String,
+    /// Whether the fields beyond the destination are shown.
+    pub(crate) host_options: bool,
     /// Title of a command to add.
     pub(crate) command_title: String,
     /// What it types.
@@ -414,7 +449,12 @@ impl Application for App {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one line per message reads best as one list"
+    )]
     fn update(&mut self, message: Message) -> Task<Message> {
+        let hosts_open = self.workspace.tools == Some(Tools::Hosts);
         let searching = self.workspace.search.is_some();
         let asking = self.workspace.dialog.is_some();
         let mut tasks = Vec::new();
@@ -438,6 +478,15 @@ impl Application for App {
                 Happened::Resized(size) => self.workspace.resized(&pane, size),
                 Happened::Text(text) => self.workspace.text(text),
                 Happened::Link(link) => self.open_link(&link),
+                Happened::Menu { at, link } => {
+                    self.workspace.focus(&pane);
+                    self.workspace.menu = Some(Menu::Pane {
+                        pane,
+                        at: Some(at),
+                        link,
+                    });
+                }
+                Happened::Dismiss => self.workspace.menu = None,
             },
             Message::Key(event) => tasks.push(self.loose_key(event)),
             Message::Area(size) => {
@@ -461,6 +510,31 @@ impl Application for App {
             Message::Connect(host) => self.workspace.connect(&host),
             Message::NewTab(host) => self.workspace.new_tab(&host),
             Message::Split(host, axis) => self.workspace.split(axis, Some(&host)),
+            Message::PaneAct(pane, action) => {
+                self.workspace.focus(&pane);
+                self.workspace.act(action);
+            }
+            Message::Menu(menu) => self.workspace.toggle_menu(menu),
+            Message::CloseMenu => self.workspace.menu = None,
+            Message::Chosen(chosen) => {
+                self.workspace.menu = None;
+                return self.update(*chosen);
+            }
+            Message::OpenLink(link) => self.open_link(&link),
+            Message::CopyText(text) => self.workspace.copy_text(text),
+            Message::SavePlaceOf(pane) => {
+                self.workspace.focus(&pane);
+                self.workspace.save_place();
+            }
+            Message::RenameTab(tab) => {
+                self.workspace.activate(tab);
+                self.workspace.act(Action::RenameTab);
+            }
+            Message::MoveTab(tab, down) => self.workspace.move_tab(tab, down),
+            Message::HideTab(tab) => self.workspace.hide_tab(tab),
+            Message::CloseOtherTabs(tab) => self.workspace.close_other_tabs(tab),
+            Message::PasteOneLine => self.workspace.paste_as_one_line(),
+            Message::HostOptions(shown) => self.forms.host_options = shown,
             Message::Tools(page) => {
                 if self.workspace.tools != Some(page) {
                     self.workspace.tools = None;
@@ -504,6 +578,9 @@ impl Application for App {
         if !searching && self.workspace.search.is_some() {
             tasks.push(widget::text_input::focus(crate::view::search_id()));
         }
+        if !hosts_open && self.workspace.tools == Some(Tools::Hosts) {
+            tasks.push(widget::text_input::focus(crate::drawer::host_id()));
+        }
         if !asking && self.workspace.dialog.is_some() {
             tasks.push(widget::text_input::focus(crate::view::dialog_id()));
         }
@@ -519,6 +596,7 @@ fn apply(change: Change, settings: &mut Settings) {
         Change::SchemeDark(name) => settings.color_scheme_dark = name,
         Change::SchemeLight(name) => settings.color_scheme_light = name,
         Change::CopyOnSelect(on) => settings.copy_on_select = on,
+        Change::SmartClipboard(on) => settings.smart_clipboard = on,
         Change::TrimOnCopy(on) => settings.trim_trailing_whitespace_on_copy = on,
         Change::ProgramsSetClipboard(on) => settings.osc52_clipboard_write = on,
         Change::PasteGuard(on) => settings.paste_guard.enabled = on,
@@ -544,7 +622,7 @@ impl App {
     /// Opens a link the user chose, if it is of a kind that is safe to
     /// hand to the desktop.
     fn open_link(&mut self, link: &str) {
-        if !OPENED.iter().any(|scheme| link.starts_with(scheme)) {
+        if !can_open(link) {
             self.workspace.notice = Some(format!("Not opened: {link}"));
             return;
         }
@@ -622,8 +700,24 @@ impl App {
             jump: filled(&self.forms.host_jump),
             unknown: Unknown::default(),
         };
-        let name = filled(&self.forms.host_name).unwrap_or(destination);
-        self.workspace.add_host(&name, kind);
+        // A host is listed once: asked for again, it is the one meant.
+        let listed = self.workspace.hosts.hosts.iter().find(|host| {
+            matches!(
+                (&host.kind, &kind),
+                (
+                    HostKind::Ssh { destination: listed, port: listed_port, .. },
+                    HostKind::Ssh { destination: asked, port: asked_port, .. },
+                ) if listed == asked && listed_port == asked_port
+            )
+        });
+        let host = if let Some(host) = listed {
+            host.key.clone()
+        } else {
+            let name = filled(&self.forms.host_name).unwrap_or(destination);
+            self.workspace.add_host(&name, kind)
+        };
+        // Whoever adds a host wants to work there.
+        self.workspace.new_tab_when_connected(&host);
         let scrollback = std::mem::take(&mut self.forms.scrollback);
         let filter = std::mem::take(&mut self.forms.filter);
         self.forms = Forms {

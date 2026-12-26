@@ -9,7 +9,7 @@ use cosmic::{Element, Theme, theme};
 
 use crate::app::{App, Message};
 use crate::icons::Icon;
-use crate::workspace::{Activity, Health, TabSummary};
+use crate::workspace::{Activity, Health, Menu, TabSummary};
 
 /// How wide the list is.
 pub(crate) const WIDTH: f32 = 232.0;
@@ -69,7 +69,20 @@ impl App {
             .tab_summaries()
             .into_iter()
             .enumerate()
-            .map(|(index, tab)| tab_row(index, tab, narrow));
+            .map(|(index, tab)| {
+                let id = tab.id;
+                let row = tab_row(index, tab, narrow);
+                let menu = Menu::Tab(id);
+                if self.workspace.menu.as_ref() == Some(&menu) {
+                    widget::popover(row)
+                        .popup(self.menu_view(&menu))
+                        .position(widget::popover::Position::Bottom)
+                        .on_close(Message::CloseMenu)
+                        .into()
+                } else {
+                    row
+                }
+            });
         let list = widget::column::with_children(rows).spacing(2);
         let list = widget::scrollable(list).height(Length::Fill);
         let width = if narrow { NARROW } else { WIDTH };
@@ -162,7 +175,10 @@ fn tab_row<'a>(index: usize, tab: TabSummary, narrow: bool) -> Element<'a, Messa
             ..container::Style::default()
         }));
     let row = container(row).padding([0, 4]);
-    let row = widget::mouse_area(row).on_press(Message::Activate(id));
+    let row = widget::mouse_area(row)
+        .on_press(Message::Activate(id))
+        .on_double_click(Message::RenameTab(id))
+        .on_right_press(Message::Menu(Menu::Tab(id)));
     if narrow {
         widget::tooltip(row, text::caption(words), Position::Right).into()
     } else {

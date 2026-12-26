@@ -46,10 +46,21 @@ settings.
 - **A library.** Places to go to, and commands to run or insert, with
   `{{placeholders}}`, tags that tie them to hosts, and a leader key
   (`Ctrl+;`) followed by a shortcut of your choice.
+- **Copy and paste as you are used to.** `Ctrl+Shift+C` and
+  `Ctrl+Shift+V` always work. With the smart clipboard on (Preferences,
+  Clipboard), `Ctrl+C` copies while text is selected and interrupts the
+  program otherwise, and `Ctrl+V` pastes. In a program that uses the mouse,
+  hold `Shift` while dragging to select. A paste that a shell would run
+  line by line is asked about first, and can go in as one line.
+- **A menu on the right button.** For a pane: copy, paste, the link under
+  the pointer, find, split, zoom, rename, type into all panes, detach,
+  close. For a tab: rename, move, detach, close. `Shift` and the right
+  button go to the program instead. The header of a pane has buttons to
+  split right, split down and zoom, and one for the same menu.
 - **The usual.** Search in the scrollback, selection by character, word and
-  line, copy on select, a guard against pasting what a shell would run at
-  once, links opened with Ctrl and a click, typing into all panes of a tab,
-  zoom, colour schemes for light and dark, and shortcuts you can rebind.
+  line, copy on select, links opened with Ctrl and a click, typing into
+  all panes of a tab, zoom, colour schemes for light and dark, and
+  shortcuts you can rebind.
 
 ## Requirements
 
@@ -145,15 +156,22 @@ no Rust target, so the build fetches the pinned toolchain.
 
 ## First steps
 
-- In the header bar, the first button shows or hides the list of tabs
-  and `+` opens a tab; the button at the other end opens the tools: the
-  library, the hosts, the preferences and the shortcuts.
-- A host is added in the tools under Hosts by its `ssh` destination,
-  `user@host` or a name from `~/.ssh/config`. It has to accept a key or an
-  agent: `ssh -o BatchMode=yes user@host true` must work in a terminal.
-  The first connection installs the server there.
+- In the header bar, the first button shows or hides the list of tabs,
+  `+` opens a tab and the third button connects to another computer; the
+  button at the other end opens the tools: the library, the hosts, the
+  preferences and the shortcuts.
+- **To work on another computer**, press that third button (or
+  `Ctrl+Shift+H`), type its `ssh` destination, `user@host` or a name from
+  `~/.ssh/config`, and press Enter. rttx connects, copies its server
+  there the first time, and opens a tab on it. The host stays in the
+  list. It has to accept a key or an agent, because rttx never asks for
+  a password: `ssh -o BatchMode=yes user@host true` must work in a
+  terminal. If it does not, the list of hosts says what `ssh` said.
 - "New tab", "Split right" and "Split down" under a host open a pane on it,
-  so one tab can mix hosts.
+  so one tab can mix hosts. `+`, the split buttons in a pane's header and
+  the shortcuts open the new pane on the host of the focused one.
+- The right mouse button opens a menu for the pane or the tab under the
+  pointer.
 - Closing the window leaves the panes running; starting rttx again shows
   them as they were.
 
@@ -210,7 +228,8 @@ Set `RTTX_LOG=debug` for more on standard error.
   were made to grow by addition) are replaced on connecting like any older
   server, but their panes start again as after a reboot, without
   scrollback. From this version on an update keeps them.
-- Commands saved to "run in a new pane" are not run yet.
+- Not everything rttx 1 did is there yet: `docs/v1-features.md` has the
+  whole list, with what is missing in the order it will be done.
 
 ## Layout of the code
 

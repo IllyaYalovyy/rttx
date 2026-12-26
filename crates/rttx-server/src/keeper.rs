@@ -339,15 +339,26 @@ fn start(request: SpawnRequest) -> Result<(OwnedFd, u32), String> {
     let (pty, pts) = pty_process::blocking::open().map_err(text)?;
     pty.resize(pty_process::Size::new(request.rows, request.cols))
         .map_err(text)?;
+    let directory = directory(request.cwd, &request.env);
     let mut command = pty_process::blocking::Command::new(&request.program)
         .args(&request.args)
         .env_clear()
         .envs(request.env);
-    if let Some(cwd) = request.cwd.filter(|cwd| cwd.is_dir()) {
-        command = command.current_dir(cwd);
+    if let Some(directory) = directory {
+        command = command.current_dir(directory);
     }
     let child = command.spawn(pts).map_err(text)?;
     Ok((pty.into(), child.id()))
+}
+
+/// Where a program starts: in the directory asked for, or, where that is
+/// gone, at home rather than wherever the server happened to be started.
+fn directory(asked: Option<PathBuf>, env: &[(String, String)]) -> Option<PathBuf> {
+    let home = env
+        .iter()
+        .find(|(name, _)| name == "HOME")
+        .map(|(_, home)| PathBuf::from(home));
+    asked.into_iter().chain(home).find(|path| path.is_dir())
 }
 
 /// The processes whose parent is `parent`.
@@ -510,6 +521,19 @@ mod tests {
         assert_eq!(mark(listener.unwrap()), "socket");
         assert_eq!(taken.len(), 1);
         assert_eq!(mark(taken.remove(&pane).unwrap().master), "terminal");
+    }
+
+    #[test]
+    fn a_program_starts_at_home_where_its_directory_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let env = [("HOME".to_owned(), home.path().display().to_string())];
+        let there = home.path().join("project");
+        std::fs::create_dir(&there).unwrap();
+        assert_eq!(directory(Some(there.clone()), &env), Some(there.clone()));
+        std::fs::remove_dir(&there).unwrap();
+        assert_eq!(directory(Some(there), &env), Some(home.path().to_owned()));
+        assert_eq!(directory(None, &env), Some(home.path().to_owned()));
+        assert_eq!(directory(Some("/nowhere/at/all".into()), &[]), None);
     }
 
     #[test]

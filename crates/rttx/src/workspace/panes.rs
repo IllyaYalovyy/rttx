@@ -1,9 +1,13 @@
 //! The panes shown in tabs.
 
 use rttx_client::LinkError;
-use rttx_model::clipboard::paste_needs_confirmation;
+use rttx_model::clipboard::{paste_needs_confirmation, single_line};
+use rttx_model::keymap::Action;
 use rttx_model::layout::PaneRef;
-use rttx_proto::input::{Input, Key, KeyEvent, Mods, MouseEvent, MouseKind, NamedKey, WheelEvent};
+use rttx_proto::input::{
+    Input, Key, KeyEvent, KeyKind, Mods, MouseEvent, MouseKind, NamedKey, SelectionCommand,
+    WheelEvent,
+};
 use rttx_proto::message::{Error, Request, Response, SearchQuery};
 use rttx_proto::screen::{FrameUpdate, Modes, Size};
 
@@ -60,6 +64,13 @@ impl Workspace {
                 pane: pane.clone(),
                 input: Input::Resize(wanted),
             });
+        }
+        // The shell reads it when it is ready, as if typed ahead.
+        if let Some(shown) = self.panes.get_mut(pane)
+            && shown.attachment == Attachment::Attached
+            && let Some(text) = shown.to_type.take()
+        {
+            self.send(pane, Input::Text(text));
         }
     }
 
@@ -188,7 +199,7 @@ impl Workspace {
     /// A key for the terminal: a shortcut of the application, part of a
     /// leader sequence, or input for the focused pane.
     pub(crate) fn key(&mut self, event: KeyEvent) {
-        if self.leader_key(&event) {
+        if self.leader_key(&event) || self.smart_clipboard_key(&event) {
             return;
         }
         if let Some(action) = self.keymap.action(&event) {
@@ -196,6 +207,72 @@ impl Workspace {
         } else if self.terminal_has_keyboard() {
             self.type_into_tab(&Input::Key(event));
         }
+    }
+
+    /// With the smart clipboard on, takes Ctrl+C while text is selected in
+    /// the focused pane, to copy it, and Ctrl+V, to paste. Without a
+    /// selection Ctrl+C is the program's: it interrupts as ever. Returns
+    /// whether the key was taken.
+    fn smart_clipboard_key(&mut self, event: &KeyEvent) -> bool {
+        if event.kind == KeyKind::Release {
+            // The release of a key whose press was taken is not the
+            // program's either.
+            return self
+                .taken_key
+                .take_if(|taken| *taken == event.key)
+                .is_some();
+        }
+        if !self.settings.smart_clipboard
+            || !self.terminal_has_keyboard()
+            || event.mods != Mods::CTRL
+        {
+            return false;
+        }
+        let Some(pane) = self.focused().cloned() else {
+            return false;
+        };
+        let action = match event.key {
+            Key::Char('c' | 'C') if self.has_selection(&pane) => Action::Copy,
+            Key::Char('v' | 'V') => Action::Paste,
+            _ => return false,
+        };
+        self.taken_key = Some(event.key);
+        self.act(action);
+        true
+    }
+
+    /// Whether text is selected in a pane, as far as its screen shows.
+    pub(crate) fn has_selection(&self, pane: &PaneRef) -> bool {
+        self.panes
+            .get(pane)
+            .is_some_and(|shown| !shown.frame.selection.is_empty())
+    }
+
+    /// Copies what is selected in a pane and lets go of the selection:
+    /// that shows that it was copied, and gives Ctrl+C back to the
+    /// program where the smart clipboard is on.
+    pub(crate) fn copy(&mut self, pane: &PaneRef) {
+        let Some(shown) = self.panes.get_mut(pane) else {
+            return;
+        };
+        // A plain drag is the program's while it has the mouse, so that
+        // nothing was selected by it: say once how to select there.
+        if shown.frame.selection.is_empty()
+            && shown.frame.modes.contains(Modes::MOUSE_REPORT)
+            && !shown.hinted
+        {
+            shown.hinted = true;
+            self.fail(
+                "Nothing is selected. The program in this pane uses the mouse: \
+                 hold Shift while dragging to select.",
+            );
+        }
+        self.request(
+            &pane.host,
+            Request::CopySelection { pane: pane.pane },
+            Purpose::Copy { primary: false },
+        );
+        self.send(pane, Input::Selection(SelectionCommand::Clear));
     }
 
     /// A key that no widget took. While a dialog, the tools or the search
@@ -297,6 +374,17 @@ impl Workspace {
                 });
             }
             None => self.send(pane, Input::Paste(text)),
+        }
+    }
+
+    /// Pastes the text the dialog asks about as one line: line breaks,
+    /// which a shell would take as Enter, become spaces.
+    pub(crate) fn paste_as_one_line(&mut self) {
+        match self.dialog.take() {
+            Some(Dialog::ConfirmPaste { pane, text, .. }) => {
+                self.send(&pane, Input::Paste(single_line(&text)));
+            }
+            other => self.dialog = other,
         }
     }
 

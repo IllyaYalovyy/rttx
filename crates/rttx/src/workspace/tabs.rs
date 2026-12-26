@@ -200,6 +200,43 @@ impl Workspace {
             self.close(panes);
         }
     }
+
+    /// Closes every tab but one, with their panes.
+    pub(crate) fn close_other_tabs(&mut self, kept: TabId) {
+        let panes = self
+            .session
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != kept)
+            .flat_map(|tab| tab.layout.panes())
+            .collect();
+        self.close(panes);
+    }
+
+    /// Takes a tab out of the list. Its panes keep running on their
+    /// hosts, where the list of hosts shows them.
+    pub(crate) fn hide_tab(&mut self, tab: TabId) {
+        if let Some(tab) = self.session.tab(tab) {
+            for pane in tab.layout.panes() {
+                self.hide(&pane);
+            }
+        }
+    }
+
+    /// Moves a tab one place up or down the list.
+    pub(crate) fn move_tab(&mut self, tab: TabId, down: bool) {
+        let Some(index) = self.session.tabs.iter().position(|other| other.id == tab) else {
+            return;
+        };
+        let to = if down {
+            index + 1
+        } else {
+            index.saturating_sub(1)
+        };
+        if to != index && self.session.move_tab(tab, to) {
+            self.save(Stored::Session);
+        }
+    }
 }
 
 #[cfg(test)]

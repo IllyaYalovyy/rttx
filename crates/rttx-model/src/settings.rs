@@ -127,6 +127,10 @@ pub struct Settings {
     pub notify_min_seconds: u32,
     /// Selecting text copies it without a further key.
     pub copy_on_select: bool,
+    /// Ctrl+C copies while text is selected and Ctrl+V pastes, as in
+    /// other applications. Without a selection Ctrl+C is the program's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub smart_clipboard: bool,
     /// Copied lines lose their trailing blanks (see
     /// [`crate::clipboard::clean_copied_text`]).
     pub trim_trailing_whitespace_on_copy: bool,
@@ -176,6 +180,7 @@ impl Default for Settings {
             notify_on_command_finish: true,
             notify_min_seconds: 10,
             copy_on_select: false,
+            smart_clipboard: false,
             trim_trailing_whitespace_on_copy: true,
             osc52_clipboard_write: true,
             paste_guard: PasteGuard::default(),
@@ -262,6 +267,10 @@ mod tests {
         assert!(settings.notify_on_command_finish);
         assert_eq!(settings.notify_min_seconds, 10);
         assert!(!settings.copy_on_select);
+        assert!(
+            !settings.smart_clipboard,
+            "Ctrl+C and Ctrl+V are the program's unless asked for"
+        );
         assert!(settings.trim_trailing_whitespace_on_copy);
         assert!(settings.osc52_clipboard_write);
         assert_eq!(
@@ -464,6 +473,21 @@ command = "claude --continue"
     fn preferences_of_an_older_build_are_read() {
         assert_eq!(toml::from_str::<Settings>(KEPT).unwrap(), kept());
         assert_eq!(toml::to_string_pretty(&kept()).unwrap(), KEPT);
+    }
+
+    #[test]
+    fn what_was_added_since_is_written_only_where_it_is_set() {
+        let mut settings = kept();
+        settings.smart_clipboard = true;
+        let written = toml::to_string_pretty(&settings).unwrap();
+        assert_eq!(
+            written,
+            KEPT.replace(
+                "copy_on_select = true\n",
+                "copy_on_select = true\nsmart_clipboard = true\n"
+            )
+        );
+        assert_eq!(toml::from_str::<Settings>(&written).unwrap(), settings);
     }
 
     #[test]

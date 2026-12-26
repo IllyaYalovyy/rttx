@@ -1,6 +1,6 @@
 //! What the window shows: tabs, panes, the search bar and dialogs.
 
-use cosmic::iced::{Alignment, Background, Border, Color, Length};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, Point};
 use cosmic::widget::tooltip::Position;
 use cosmic::widget::{self, button, container, text, text_input};
 use cosmic::{Apply, Element, theme};
@@ -17,10 +17,13 @@ use crate::icons::Icon;
 use crate::paint::Colors;
 use crate::terminal::Terminal;
 use crate::tiles::Tiles;
-use crate::workspace::{Attachment, Dialog, Pane, SearchBar};
+use crate::workspace::{Attachment, Dialog, Menu, Pane, SearchBar};
 
 /// How much of a text to paste is shown when asking about it.
 const PASTE_PREVIEW_LENGTH: usize = 400;
+/// How wide a pane is, in pixels, from where its header has room for the
+/// buttons that split and zoom.
+const ROOMY_HEADER: f32 = 380.0;
 
 /// Identifier of the search bar's input.
 pub(crate) fn search_id() -> widget::Id {
@@ -116,7 +119,11 @@ impl App {
             button::icon(Icon::Add.handle()).on_press(Message::Act(Action::NewTab)),
             "New tab",
         );
-        vec![tabs, new_tab]
+        let hosts = hint(
+            button::icon(Icon::Server.handle()).on_press(Message::Act(Action::ConnectHost)),
+            "Connect to another computer",
+        );
+        vec![tabs, new_tab, hosts]
     }
 
     /// The buttons at the end of the header.
@@ -189,12 +196,12 @@ impl App {
         match visible {
             Visible::Tiled(panes) => {
                 for (pane, place) in panes {
-                    tiles = tiles.push(place, self.pane(&pane, None));
+                    tiles = tiles.push(place, self.pane(&pane, None, place.width));
                 }
                 tiles = tiles.dividers(tab.layout.dividers(area));
             }
             Visible::Single { pane, index, total } => {
-                tiles = tiles.push(area, self.pane(&pane, Some((index, total))));
+                tiles = tiles.push(area, self.pane(&pane, Some((index, total)), area.width));
             }
         }
         tiles.into()
@@ -218,14 +225,24 @@ impl App {
         if let Some(state) = state {
             content = content.push(text::body(state));
         }
-        content = content.push(button::suggested("New tab").on_press(Message::Act(Action::NewTab)));
+        content = content
+            .push(button::suggested("New tab").on_press(Message::Act(Action::NewTab)))
+            .push(
+                button::standard("Connect to another computer")
+                    .on_press(Message::Act(Action::ConnectHost)),
+            );
         container(content).center(Length::Fill).into()
     }
 
     /// One pane with its header.
-    fn pane(&self, pane: &PaneRef, position: Option<(usize, usize)>) -> Element<'_, Message> {
+    fn pane(
+        &self,
+        pane: &PaneRef,
+        position: Option<(usize, usize)>,
+        width: f32,
+    ) -> Element<'_, Message> {
         let focused = self.workspace.focused() == Some(pane);
-        let header = self.pane_header(pane, focused, position);
+        let header = self.pane_header(pane, focused, position, width);
         let body: Element<'_, Message> = match self.workspace.pane(pane) {
             Some(shown) => self.pane_body(pane, shown, focused),
             None => widget::Space::new()
@@ -244,6 +261,7 @@ impl App {
         pane: &PaneRef,
         focused: bool,
         position: Option<(usize, usize)>,
+        width: f32,
     ) -> Element<'_, Message> {
         let info = self.workspace.info(pane);
         let host = self
@@ -268,39 +286,9 @@ impl App {
                 .width(Length::Fill)
                 .wrapping(cosmic::iced::widget::text::Wrapping::None),
         );
-        if self
-            .workspace
-            .session
-            .tab_of(pane)
-            .is_some_and(|tab| tab.broadcast)
-        {
-            header =
-                header.push(text::caption("typing goes to all panes").class(theme::Text::Accent));
+        for control in self.pane_controls(pane, position, width) {
+            header = header.push(control);
         }
-        if info.is_some_and(|info| info.attention) {
-            header = header.push(text::caption("•").class(theme::Text::Accent));
-        }
-        if let Some((index, total)) = position {
-            let previous = button::icon(Icon::Previous.handle())
-                .extra_small()
-                .on_press(Message::Step(false));
-            let next = button::icon(Icon::Next.handle())
-                .extra_small()
-                .on_press(Message::Step(true));
-            header = header
-                .push(previous)
-                .push(text::caption(format!("{} of {total}", index + 1)))
-                .push(next);
-        }
-        let hide = button::icon(Icon::Hide.handle())
-            .extra_small()
-            .on_press(Message::Hide(pane.clone()));
-        let close = button::icon(Icon::Close.handle())
-            .extra_small()
-            .on_press(Message::Close(vec![pane.clone()]));
-        header = header
-            .push(hint(hide, "Take the pane out of the tab; it keeps running"))
-            .push(hint(close, "Close the pane and end its program"));
 
         let background = self.workspace.scheme().palette.background;
         let foreground = self.workspace.scheme().palette.foreground;
@@ -317,6 +305,90 @@ impl App {
         widget::mouse_area(header)
             .on_press(Message::Focus(pane.clone()))
             .into()
+    }
+
+    /// What the header of a pane has after its name: marks, and buttons
+    /// for what is done to a pane most often.
+    fn pane_controls(
+        &self,
+        pane: &PaneRef,
+        position: Option<(usize, usize)>,
+        width: f32,
+    ) -> Vec<Element<'_, Message>> {
+        let mut controls: Vec<Element<'_, Message>> = Vec::with_capacity(8);
+        let small = |icon: Icon, message: Message| {
+            button::icon(icon.handle()).extra_small().on_press(message)
+        };
+        let act = |action: Action| Message::PaneAct(pane.clone(), action);
+        let tab = self.workspace.session.tab_of(pane);
+        if tab.is_some_and(|tab| tab.broadcast) {
+            // In the colour of what matters: it changes what typing does.
+            let mark = widget::icon(Icon::Broadcast.handle())
+                .size(16)
+                .class(theme::Svg::custom(|theme| {
+                    cosmic::iced::widget::svg::Style {
+                        color: Some(theme.cosmic().accent_color().into()),
+                    }
+                }));
+            let all = button::custom(mark)
+                .padding(4)
+                .class(theme::Button::Icon)
+                .on_press(act(Action::ToggleBroadcast));
+            controls.push(hint(
+                all,
+                "What is typed goes to all panes of the tab; press to stop",
+            ));
+        }
+        if self.workspace.info(pane).is_some_and(|info| info.attention) {
+            controls.push(text::caption("•").class(theme::Text::Accent).into());
+        }
+        if let Some((index, total)) = position {
+            let previous = button::icon(Icon::Previous.handle())
+                .extra_small()
+                .on_press(Message::Step(false));
+            let next = button::icon(Icon::Next.handle())
+                .extra_small()
+                .on_press(Message::Step(true));
+            controls.push(previous.into());
+            controls.push(text::caption(format!("{} of {total}", index + 1)).into());
+            controls.push(next.into());
+        }
+        // A narrow pane keeps its name readable: what the buttons do is
+        // in the menu as well.
+        let roomy = width >= ROOMY_HEADER;
+        if roomy {
+            let split_right = small(Icon::SplitRight, act(Action::SplitRight));
+            let split_down = small(Icon::SplitDown, act(Action::SplitDown));
+            controls.push(hint(split_right, "New pane to the right, on the same host"));
+            controls.push(hint(split_down, "New pane below, on the same host"));
+        }
+        if tab.is_some_and(|tab| tab.zoomed) {
+            let restore = small(Icon::Restore, act(Action::ZoomPane));
+            controls.push(hint(restore, "Show all panes of the tab again"));
+        } else if roomy && position.is_none() && tab.is_some_and(|tab| tab.layout.len() > 1) {
+            let zoom = small(Icon::Zoom, act(Action::ZoomPane));
+            controls.push(hint(zoom, "Let this pane fill the tab"));
+        }
+        let menu = Menu::Pane {
+            pane: pane.clone(),
+            at: None,
+            link: None,
+        };
+        let open = self.workspace.menu.as_ref() == Some(&menu);
+        let more = small(Icon::More, Message::Menu(menu.clone()));
+        let more: Element<'_, Message> = if open {
+            widget::popover(more)
+                .popup(self.menu_view(&menu))
+                .position(widget::popover::Position::Bottom)
+                .on_close(Message::CloseMenu)
+                .into()
+        } else {
+            hint(more, "More to do with the pane")
+        };
+        let close = small(Icon::Close, Message::Close(vec![pane.clone()]));
+        controls.push(more);
+        controls.push(hint(close, "Close the pane and end its program"));
+        controls
     }
 
     fn pane_body<'a>(
@@ -402,7 +474,23 @@ impl App {
             move |happened| Message::Pane(target.clone(), happened),
         )
         .focused(focused)
-        .keyboard(focused && self.workspace.terminal_has_keyboard());
+        .keyboard(focused && self.workspace.terminal_has_keyboard())
+        .inert(self.workspace.menu.is_some());
+        // The menu opens where the pointer asked for it.
+        let terminal: Element<'a, Message> = match &self.workspace.menu {
+            Some(
+                menu @ Menu::Pane {
+                    pane: of,
+                    at: Some((x, y)),
+                    ..
+                },
+            ) if of == pane => widget::popover(terminal)
+                .popup(self.menu_view(menu))
+                .position(widget::popover::Position::Point(Point::new(*x, *y)))
+                .on_close(Message::CloseMenu)
+                .into(),
+            _ => terminal.into(),
+        };
 
         let ended = match self
             .workspace
@@ -424,7 +512,7 @@ impl App {
             }
             // A state a newer server knows and this build does not is not
             // one in which the program has ended.
-            Some(PaneStatus::Running { .. }) | None => return terminal.into(),
+            Some(PaneStatus::Running { .. }) | None => return terminal,
         };
         let line = widget::row::with_capacity(3)
             .spacing(theme::spacing().space_xs)
@@ -514,13 +602,18 @@ impl App {
                     PasteRisk::Large { bytes } => format!("The text is {bytes} bytes long."),
                 };
                 let preview = text::monotext(shortened(pasted, PASTE_PREVIEW_LENGTH));
-                widget::dialog()
+                let mut dialog = widget::dialog()
                     .title("Paste this text?")
                     .body(why)
                     .control(widget::scrollable(preview).height(Length::Shrink))
                     .primary_action(button::suggested("Paste").on_press(Message::Confirm))
-                    .secondary_action(cancel)
-                    .into()
+                    .secondary_action(cancel);
+                if matches!(risk, PasteRisk::Multiline { .. }) {
+                    let one_line =
+                        button::standard("Paste as one line").on_press(Message::PasteOneLine);
+                    dialog = dialog.tertiary_action(one_line);
+                }
+                dialog.into()
             }
             Dialog::RenameTab { name, .. } | Dialog::RenamePane { name, .. } => {
                 let title = if matches!(dialog, Dialog::RenameTab { .. }) {

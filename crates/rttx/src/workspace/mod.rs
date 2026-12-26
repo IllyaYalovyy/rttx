@@ -16,7 +16,7 @@ pub(crate) mod tests;
 
 pub(crate) use tabs::{Activity, Health, TabSummary};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rttx_client::State;
 use rttx_model::clipboard::PasteRisk;
@@ -28,7 +28,7 @@ use rttx_model::library::Library;
 use rttx_model::session::{Session, TabId, Visible};
 use rttx_model::settings::Settings;
 use rttx_proto::ids::PaneId;
-use rttx_proto::input::Input;
+use rttx_proto::input::{Input, Key};
 use rttx_proto::message::{ClientInfo, PaneInfo, Request};
 use rttx_proto::screen::{Frame, Size};
 use uuid::Uuid;
@@ -120,6 +120,8 @@ pub(crate) enum Purpose {
     Tell,
     /// Put the new pane where it was asked for.
     Create(Placement),
+    /// Put the new pane where it was asked for and type this into it.
+    CreateAndType(Placement, String),
     /// Start showing a pane.
     Attach(PaneId),
     /// Put the selection on the clipboard.
@@ -143,6 +145,23 @@ pub(crate) enum Placement {
         /// Side by side, or one above the other.
         axis: Axis,
     },
+}
+
+/// A menu of what can be done with the thing the pointer is on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Menu {
+    /// For a pane.
+    Pane {
+        /// The pane.
+        pane: PaneRef,
+        /// Where the pointer was, in pixels from the top left corner of
+        /// the pane's screen; `None` for the menu of the pane's header.
+        at: Option<(f32, f32)>,
+        /// The link under the pointer.
+        link: Option<String>,
+    },
+    /// For a tab in the list.
+    Tab(TabId),
 }
 
 /// How a pane in a tab stands with its server.
@@ -179,6 +198,11 @@ pub(crate) struct Pane {
     wanted: Option<Size>,
     /// The size the server was told.
     told: Option<Size>,
+    /// The user was told how to select while a program has the mouse.
+    hinted: bool,
+    /// What to type into it once it is attached: a command saved to run
+    /// in a pane of its own.
+    to_type: Option<String>,
 }
 
 /// What is known about a host.
@@ -289,6 +313,13 @@ pub(crate) struct Workspace {
     pub(crate) search: Option<SearchBar>,
     /// The latest thing that went wrong, for the user to read.
     pub(crate) notice: Option<String>,
+    /// The menu that is open, if any.
+    pub(crate) menu: Option<Menu>,
+    /// Hosts on which a tab opens as soon as they are connected.
+    tabs_due: BTreeSet<HostKey>,
+    /// A key whose press the smart clipboard took: its release is not
+    /// the program's either.
+    taken_key: Option<Key>,
     keymap: Keymap,
     scheme: Scheme,
     links: BTreeMap<HostKey, HostLink>,
@@ -346,6 +377,9 @@ impl Workspace {
             tools: None,
             search: None,
             notice,
+            menu: None,
+            tabs_due: BTreeSet::new(),
+            taken_key: None,
             keymap,
             scheme,
             links: BTreeMap::new(),
@@ -439,7 +473,10 @@ impl Workspace {
     /// Whether keys go to the focused pane, and not to a dialog, the tools
     /// or the search bar.
     pub(crate) const fn terminal_has_keyboard(&self) -> bool {
-        self.dialog.is_none() && self.tools.is_none() && self.search.is_none()
+        self.dialog.is_none()
+            && self.tools.is_none()
+            && self.search.is_none()
+            && self.menu.is_none()
     }
 
     /// What was typed since the leader key, while a command is being chosen.
@@ -499,6 +536,8 @@ impl Pane {
             alerted: false,
             wanted: None,
             told: None,
+            hinted: false,
+            to_type: None,
         }
     }
 }

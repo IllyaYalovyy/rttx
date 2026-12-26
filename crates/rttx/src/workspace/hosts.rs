@@ -9,7 +9,7 @@ use rttx_model::settings::RerunRule;
 use rttx_proto::message::{DetachReason, Error, Event, PaneSpec, Request, Response, ServerConfig};
 use rttx_proto::screen::Size;
 
-use super::{Attachment, Effect, HostLink, Pane, Placement, Purpose, Stored, Workspace};
+use super::{Attachment, Effect, HostLink, Pane, Placement, Purpose, Stored, Tools, Workspace};
 
 impl Workspace {
     /// Starts a link to a host, unless there is one.
@@ -86,6 +86,11 @@ impl Workspace {
             return;
         };
         let online = matches!(state, State::Online(_));
+        // A host that gave up is not waited for: a tab asked for there
+        // would come as a surprise whenever it is reached again.
+        if matches!(state, State::Offline { retry: None, .. }) {
+            self.tabs_due.remove(host);
+        }
         link.state = state;
         link.listed = false;
         // Whatever was attached is not any more: a new connection starts
@@ -175,12 +180,10 @@ impl Workspace {
         match (purpose, result) {
             (Purpose::List, Ok(Response::Panes(panes))) => self.listed(host, panes),
             (Purpose::Create(placement), Ok(Response::Pane(info))) => {
-                let pane = PaneRef::new(host.clone(), info.id);
-                let size = info.size;
-                if let Some(link) = self.links.get_mut(host) {
-                    link.panes.insert(info.id, info);
-                }
-                self.place(&pane, size, &placement);
+                self.created(host, info, &placement, None);
+            }
+            (Purpose::CreateAndType(placement, text), Ok(Response::Pane(info))) => {
+                self.created(host, info, &placement, Some(text));
             }
             (Purpose::Attach(id), result) => self.attached(&PaneRef::new(host.clone(), id), result),
             (Purpose::Copy { primary }, Ok(Response::Text(Some(text)))) => {
@@ -227,21 +230,76 @@ impl Workspace {
                 self.forget(&pane);
             }
         }
-        if self.first_tab_due && host == &self.settings.default_host {
+        let first = self.first_tab_due && host == &self.settings.default_host;
+        if first {
             self.first_tab_due = false;
+        }
+        if self.tabs_due.remove(host) || first {
+            // The user asked for the host to get here: the list of hosts
+            // has done its work.
+            if self.tools == Some(Tools::Hosts) {
+                self.tools = None;
+            }
             self.create(host, Placement::NewTab);
+        }
+    }
+
+    /// A host made the pane that was asked for.
+    fn created(
+        &mut self,
+        host: &HostKey,
+        info: rttx_proto::message::PaneInfo,
+        placement: &Placement,
+        to_type: Option<String>,
+    ) {
+        let pane = PaneRef::new(host.clone(), info.id);
+        let size = info.size;
+        if let Some(link) = self.links.get_mut(host) {
+            link.panes.insert(info.id, info);
+        }
+        self.place(&pane, size, placement);
+        if let Some(shown) = self.panes.get_mut(&pane) {
+            shown.to_type = to_type;
+        }
+    }
+
+    /// Opens a tab on a host as soon as it is connected, which it may be
+    /// already.
+    pub(crate) fn new_tab_when_connected(&mut self, host: &HostKey) {
+        if self.is_ready(host) {
+            self.create(host, Placement::NewTab);
+        } else {
+            self.tabs_due.insert(host.clone());
+            self.connect(host);
         }
     }
 
     /// Asks a host for a new pane.
     pub(super) fn create(&mut self, host: &HostKey, placement: Placement) {
+        self.create_and_type(host, placement, None);
+    }
+
+    /// Asks a host for a new pane, and has `to_type` typed into it.
+    pub(super) fn create_and_type(
+        &mut self,
+        host: &HostKey,
+        placement: Placement,
+        to_type: Option<String>,
+    ) {
         if !self.is_ready(host) {
             let name = self
                 .hosts
                 .get(host)
                 .map_or_else(|| host.to_string(), |host| host.name.clone());
-            self.fail(format!("{name} is not connected."));
-            self.connect(host);
+            if placement == Placement::NewTab && to_type.is_none() {
+                self.fail(format!(
+                    "{name} is not connected yet. The tab opens as soon as it is."
+                ));
+                self.new_tab_when_connected(host);
+            } else {
+                self.fail(format!("{name} is not connected."));
+                self.connect(host);
+            }
             return;
         }
         // Where a pane of the same host has the keyboard, the new one starts
@@ -263,7 +321,11 @@ impl Workspace {
             name: None,
             like,
         };
-        self.request(host, Request::CreatePane(spec), Purpose::Create(placement));
+        let purpose = match to_type {
+            Some(text) => Purpose::CreateAndType(placement, text),
+            None => Purpose::Create(placement),
+        };
+        self.request(host, Request::CreatePane(spec), purpose);
     }
 
     /// Puts a pane of a host into a tab and starts showing it.

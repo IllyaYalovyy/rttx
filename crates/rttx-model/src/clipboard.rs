@@ -67,6 +67,13 @@ fn count_lines(text: &str) -> usize {
     breaks + usize::from(last_line_is_open)
 }
 
+/// Joins the lines of `text` into one, for pasting where a line break
+/// would run what was pasted so far: every run of blanks and line breaks
+/// becomes one space, and those at the ends are dropped.
+pub fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Tidies text taken from a pane before it goes to the clipboard.
 ///
 /// With `trim_trailing` unset the text is returned unchanged. Otherwise:
@@ -116,6 +123,16 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn several_lines_become_one_without_the_breaks_a_shell_would_run() {
+        assert_eq!(
+            single_line("make clean \n\tmake -j8\r\n"),
+            "make clean make -j8"
+        );
+        assert_eq!(single_line("one line"), "one line");
+        assert_eq!(single_line(" \n "), "");
+    }
 
     fn guard() -> PasteGuard {
         PasteGuard {

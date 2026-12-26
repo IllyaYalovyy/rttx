@@ -172,6 +172,10 @@ other but that replacement. Everything else is an addition.
   says why.
 - A tab arranged in a way an older client does not know is not shown there,
   and is written back with the others.
+- A field added after the first release is left out of the file while it
+  has its default. What a newer program writes for values an older one
+  knew is then the very text the older one wrote, and the tests that keep
+  such a text stay as they are when a field is added.
 
 **Nothing that cannot be read is written over or deleted.** A preferences,
 hosts or library file with a mistake in it stays where it is; the program

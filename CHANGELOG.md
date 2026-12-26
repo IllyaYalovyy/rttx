@@ -41,6 +41,33 @@ settings, sessions and servers start fresh.
   know in a message it passes over, and in a file it leaves in place; a
   file it cannot read at all is set aside, never written over.
 
+- **A menu on the right button**, for a pane (copy, paste, the link
+  under the pointer, find, split, zoom, rename, type into all panes, save
+  the directory, detach, close) and for a tab (rename, move, detach,
+  close, close the others). `Shift` and the right button go to the
+  program in the pane. A pane's header has buttons to split right, split
+  down and zoom, and one for the same menu.
+- **Connecting to another computer is one field.** A button in the header
+  opens it: `user@host`, Enter, and a tab opens there as soon as the host
+  is connected. A tab asked for on a host that is not connected opens
+  when it is.
+
+### Kept from 1.x
+
+`docs/v1-features.md` lists everything 1.x did and where this version
+stands on each. Among what is there again:
+
+- The smart clipboard, off unless asked for: `Ctrl+C` copies while text
+  is selected and interrupts otherwise, `Ctrl+V` pastes.
+- Copying lets go of the selection. Copying nothing while a program has
+  the mouse says, once for a pane, to hold `Shift` while dragging.
+- A paste of several lines can go in as one line.
+- Commands saved to run in a pane of their own open one next to the
+  focused pane.
+- A pane whose directory is gone starts at home, not where the server
+  was started.
+
 ### Not there yet
 
-See "Limits" in the README.
+See "Limits" in the README, and `docs/v1-features.md` for what 1.x had
+and this version has not.

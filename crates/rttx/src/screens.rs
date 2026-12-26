@@ -21,9 +21,11 @@ use rttx_term::{Emulator, Options};
 use uuid::Uuid;
 
 use crate::app::{App, Flags, Message};
+use crate::menu::{EDGE, ENTRY, LINE};
+use crate::terminal::Happened;
 use crate::testing::{Picture, Stage, only_test_fonts};
 use crate::workspace::tests::{connect, info, serve};
-use crate::workspace::{Tools, Workspace};
+use crate::workspace::{Menu, Tools, Workspace};
 
 /// A window with made-up hosts behind it.
 struct Scene {
@@ -182,6 +184,26 @@ impl Scene {
     /// Puts the pointer somewhere.
     fn point_at(&mut self, x: f32, y: f32) {
         self.pointer = mouse::Cursor::Available(Point::new(x, y));
+    }
+
+    /// Presses and releases a mouse button at a point of the window, and
+    /// lets the window do what its widgets say to that.
+    fn click(&mut self, x: f32, y: f32, button: mouse::Button) {
+        self.settle();
+        // One stage for both: a button says that it was pressed when it
+        // is let go of.
+        let said = {
+            let mut stage = Stage::new(self.size, self.window.view(self.id));
+            stage.take();
+            stage.point_at(x, y);
+            stage.button(button, true);
+            stage.button(button, false);
+            stage.take()
+        };
+        for action in said {
+            drop(self.window.update(action));
+        }
+        self.point_at(x, y);
     }
 
     /// What the window shows, on a screen with `scale` pixels to the point.
@@ -396,4 +418,144 @@ fn a_window_without_tabs_is_not_see_through() {
         .collect();
     assert_eq!(bare, Vec::new(), "the desktop shows through the window");
     picture.expect("no-tabs");
+}
+
+#[test]
+fn the_right_button_opens_a_menu_where_the_pointer_is() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let pane = scene.focused();
+    let asked = Happened::Menu {
+        at: (150.0, 60.0),
+        link: Some("https://example.org/docs".to_owned()),
+    };
+    scene.tell(Message::Pane(pane, asked));
+    scene.picture(1.0).expect("menu-pane");
+}
+
+#[test]
+fn a_menu_near_the_edge_stays_in_the_window() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let pane = scene.focused();
+    let asked = Happened::Menu {
+        at: (410.0, 220.0),
+        link: None,
+    };
+    scene.tell(Message::Pane(pane, asked));
+    scene.picture(1.0).expect("menu-pane-edge");
+}
+
+#[test]
+fn the_header_of_a_pane_has_the_same_menu() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let pane = scene.focused();
+    scene.tell(Message::Menu(Menu::Pane {
+        pane,
+        at: None,
+        link: None,
+    }));
+    scene.picture(1.0).expect("menu-header");
+}
+
+#[test]
+fn a_tab_has_a_menu() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let tab = scene.workspace().session.tabs[1].id;
+    scene.tell(Message::Menu(Menu::Tab(tab)));
+    scene.picture(1.0).expect("menu-tab");
+}
+
+#[test]
+fn a_paste_of_several_lines_is_asked_about() {
+    let mut scene = Scene::new(900.0, 560.0);
+    let pane = scene.focused();
+    scene.shell(&pane, SHELL, "/home/me/src/rttx");
+    scene.tell(Message::Pasted(
+        pane,
+        Some("cd /srv/ci\nmake clean\nmake -j8\n".to_owned()),
+    ));
+    scene.picture(1.0).expect("paste");
+}
+
+#[test]
+fn narrow_panes_keep_their_names_and_the_menu() {
+    let mut scene = Scene::busy(900.0, 640.0);
+    // Panes of thirty columns are allowed to be shown side by side.
+    scene.change(|workspace| {
+        workspace.change_settings(|settings| settings.min_pane_columns = 30);
+    });
+    scene.picture(1.0).expect("narrow-headers");
+}
+
+#[test]
+fn typing_into_all_panes_shows_in_their_headers() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    scene.act(Shortcut::ToggleBroadcast);
+    scene.picture(1.0).expect("broadcast");
+}
+
+#[test]
+fn the_menu_of_a_pane_is_opened_and_used_with_the_pointer() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    // In the pane at the top right, which gets the keyboard with it.
+    let (x, y) = (760.0, 140.0);
+    scene.click(x, y, mouse::Button::Right);
+    let pane = scene.focused();
+    assert!(
+        matches!(&scene.workspace().menu, Some(Menu::Pane { pane: of, at: Some(_), .. }) if *of == pane),
+        "{:?}",
+        scene.workspace().menu
+    );
+
+    // A press beside the menu closes it and is nothing to the pane.
+    scene.workspace().take_effects();
+    scene.click(x - 60.0, y + 40.0, mouse::Button::Left);
+    assert_eq!(scene.workspace().menu, None);
+    assert_eq!(scene.workspace().take_effects(), []);
+
+    // The fourth entry, under the line that follows the first three,
+    // opens the search.
+    scene.click(x, y, mouse::Button::Right);
+    let fourth = 3.5_f32.mul_add(ENTRY, EDGE + LINE);
+    scene.click(x + 40.0, y + fourth, mouse::Button::Left);
+    assert_eq!(scene.workspace().menu, None);
+    assert!(scene.workspace().search.is_some(), "Find… was chosen");
+}
+
+#[test]
+fn the_menu_of_a_tab_is_opened_and_used_with_the_pointer() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let tabs: Vec<_> = scene
+        .workspace()
+        .session
+        .tabs
+        .iter()
+        .map(|tab| tab.id)
+        .collect();
+    // The second row of the list.
+    let (x, y) = (100.0, 120.0);
+    scene.click(x, y, mouse::Button::Right);
+    assert_eq!(scene.workspace().menu, Some(Menu::Tab(tabs[1])));
+    // "Move up" is the second entry of the menu under the row.
+    scene.click(x, 1.5_f32.mul_add(ENTRY, 142.0 + EDGE), mouse::Button::Left);
+    assert_eq!(scene.workspace().menu, None);
+    let moved: Vec<_> = scene
+        .workspace()
+        .session
+        .tabs
+        .iter()
+        .map(|tab| tab.id)
+        .collect();
+    assert_eq!(moved, [tabs[1], tabs[0], tabs[2]]);
+}
+
+#[test]
+fn a_menu_too_high_for_a_small_window_scrolls() {
+    let mut scene = Scene::busy(520.0, 420.0);
+    let pane = scene.focused();
+    let asked = Happened::Menu {
+        at: (40.0, 40.0),
+        link: None,
+    };
+    scene.tell(Message::Pane(pane, asked));
+    scene.picture(1.0).expect("menu-small");
 }

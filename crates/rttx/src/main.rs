@@ -6,6 +6,7 @@ mod drawer;
 mod icons;
 mod keys;
 mod links;
+mod menu;
 mod paint;
 #[cfg(test)]
 mod screens;
