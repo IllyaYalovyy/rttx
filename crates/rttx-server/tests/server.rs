@@ -58,7 +58,11 @@ fn the_shell_reports_its_directory_and_the_command_it_runs() {
     let mut client = sandbox.connect("laptop");
     let pane = client.shell();
 
-    client.type_text(pane.id, "cd /tmp && sleep 300\r");
+    // The shell says what it is about to run before it runs it. The word
+    // the command prints, which reads differently as typed, shows that it
+    // got to the new directory: interrupted before that, the shell would
+    // still be where it was.
+    client.type_text(pane.id, "cd /tmp && echo the\"\"re && sleep 300\r");
     client.wait_for("the running command", |event| match event {
         Event::PaneChanged(info) => info
             .command
@@ -66,6 +70,9 @@ fn the_shell_reports_its_directory_and_the_command_it_runs() {
             .filter(|c| c.contains("sleep 300"))
             .map(drop),
         _ => None,
+    });
+    client.wait_screen(pane.id, "the command to get going", |text| {
+        text.contains("there")
     });
     client.press(pane.id, 'c', Mods::CTRL);
     client.wait_for(
