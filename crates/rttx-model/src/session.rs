@@ -139,10 +139,24 @@ impl Tab {
     /// in reading order is split. Returns `false` when `new` is already in
     /// the tab.
     pub fn split_focused(&mut self, axis: Axis, new: PaneRef) -> bool {
-        let target = self
-            .focused
-            .clone()
-            .filter(|focused| self.layout.contains(focused))
+        self.split_beside(None, axis, new)
+    }
+
+    /// Splits `beside` along `axis` and focuses `new`, which is placed to
+    /// the right of or below it.
+    ///
+    /// Where `beside` is not given, or has left the tab since, the focused
+    /// pane is split, as [`Tab::split_focused`] does it. Returns `false`
+    /// when `new` is already in the tab.
+    pub fn split_beside(&mut self, beside: Option<&PaneRef>, axis: Axis, new: PaneRef) -> bool {
+        let target = beside
+            .filter(|beside| self.layout.contains(beside))
+            .cloned()
+            .or_else(|| {
+                self.focused
+                    .clone()
+                    .filter(|focused| self.layout.contains(focused))
+            })
             .or_else(|| self.layout.panes().pop())
             .unwrap_or_else(|| new.clone());
         let split = self.layout.split(&target, axis, new.clone(), false);
@@ -701,6 +715,27 @@ mod tests {
         let mut session = Session::default();
         assert_eq!(session.next_tab(), None);
         assert_eq!(session.previous_tab(), None);
+    }
+
+    #[test]
+    fn a_split_goes_next_to_the_pane_it_was_asked_for() {
+        let mut tab = Tab::new("t");
+        assert!(tab.split_focused(Axis::Horizontal, pane(1)));
+        assert!(tab.split_focused(Axis::Horizontal, pane(2)));
+        assert!(tab.split_focused(Axis::Horizontal, pane(3)));
+        assert_eq!(tab.focused, Some(pane(3)));
+
+        // Not next to the pane that has the keyboard by now.
+        assert!(tab.split_beside(Some(&pane(1)), Axis::Vertical, pane(4)));
+        assert_eq!(tab.layout.panes(), [pane(1), pane(4), pane(2), pane(3)]);
+        assert_eq!(tab.focused, Some(pane(4)));
+
+        // A pane that is gone by then: next to the focused one.
+        assert!(tab.split_beside(Some(&pane(9)), Axis::Vertical, pane(5)));
+        assert_eq!(
+            tab.layout.panes(),
+            [pane(1), pane(4), pane(5), pane(2), pane(3)]
+        );
     }
 
     #[test]

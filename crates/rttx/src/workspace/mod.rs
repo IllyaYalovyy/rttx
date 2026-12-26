@@ -138,12 +138,15 @@ pub(crate) enum Purpose {
 pub(crate) enum Placement {
     /// Into a tab of its own.
     NewTab,
-    /// Next to the focused pane of a tab.
+    /// Next to a pane of a tab.
     Split {
         /// The tab.
         tab: TabId,
         /// Side by side, or one above the other.
         axis: Axis,
+        /// The pane it goes next to: the one that had the keyboard when
+        /// it was asked for, whichever has it when the host answers.
+        beside: Option<PaneRef>,
     },
 }
 

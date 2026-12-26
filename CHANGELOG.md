@@ -47,6 +47,10 @@ settings, sessions and servers start fresh.
   close, close the others). `Shift` and the right button go to the
   program in the pane. A pane's header has buttons to split right, split
   down and zoom, and one for the same menu; so has every tab in the list.
+- **A new pane goes next to the pane it was asked for**, also where its
+  host answers after the keyboard has moved on. A menu opened from a
+  header or from a tab's row opens towards the side that has room and
+  does not come to lie on its own button.
 - **Tabs are dragged to where they belong**, or moved with
   `Ctrl+Shift+PageUp` and `Ctrl+Shift+PageDown`.
 - **Connecting to another computer is one field.** A button in the header

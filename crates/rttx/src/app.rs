@@ -462,15 +462,41 @@ impl Application for App {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one line per message reads best as one list"
-    )]
     fn update(&mut self, message: Message) -> Task<Message> {
         let hosts_open = self.workspace.tools == Some(Tools::Hosts);
         let searching = self.workspace.search.is_some();
         let asking = self.workspace.dialog.is_some();
         let mut tasks = Vec::new();
+        self.handle(message, &mut tasks);
+        tasks.push(self.settle());
+
+        // Whatever opened gets the keyboard.
+        if !searching && self.workspace.search.is_some() {
+            tasks.push(widget::text_input::focus(crate::view::search_id()));
+        }
+        if !hosts_open && self.workspace.tools == Some(Tools::Hosts) {
+            tasks.push(widget::text_input::focus(crate::drawer::host_id()));
+        }
+        if !asking && self.workspace.dialog.is_some() {
+            tasks.push(widget::text_input::focus(crate::view::dialog_id()));
+        }
+        Task::batch(tasks)
+    }
+}
+
+impl App {
+    /// Changes the state as a message says. What that asks of the world
+    /// outside is left with the workspace, for [`App::settle`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one line per message reads best as one list"
+    )]
+    pub(crate) fn handle(&mut self, message: Message, tasks: &mut Vec<Task<Message>>) {
+        // `RTTX_LOG=rttx=trace` shows what the window is told, one line
+        // each; what servers send would drown the rest.
+        if !matches!(message, Message::Link(..)) {
+            tracing::trace!(?message, "told");
+        }
         match message {
             Message::Link(host, number, event) => {
                 if self
@@ -533,7 +559,7 @@ impl Application for App {
             Message::CloseMenu => self.workspace.menu = None,
             Message::Chosen(chosen) => {
                 self.workspace.menu = None;
-                return self.update(*chosen);
+                self.handle(*chosen, tasks);
             }
             Message::OpenLink(link) => self.open_link(&link),
             Message::CopyText(text) => self.workspace.copy_text(text),
@@ -587,19 +613,6 @@ impl Application for App {
             Message::DismissNotice => self.workspace.notice = None,
             Message::Appearance => tasks.push(self.restyle()),
         }
-        tasks.push(self.settle());
-
-        // Whatever opened gets the keyboard.
-        if !searching && self.workspace.search.is_some() {
-            tasks.push(widget::text_input::focus(crate::view::search_id()));
-        }
-        if !hosts_open && self.workspace.tools == Some(Tools::Hosts) {
-            tasks.push(widget::text_input::focus(crate::drawer::host_id()));
-        }
-        if !asking && self.workspace.dialog.is_some() {
-            tasks.push(widget::text_input::focus(crate::view::dialog_id()));
-        }
-        Task::batch(tasks)
     }
 }
 

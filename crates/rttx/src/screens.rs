@@ -200,9 +200,7 @@ impl Scene {
             stage.button(button, false);
             stage.take()
         };
-        for action in said {
-            drop(self.window.update(action));
-        }
+        self.follow(said);
         self.point_at(x, y);
     }
 
@@ -221,13 +219,26 @@ impl Scene {
             stage.button(mouse::Button::Left, false);
             stage.take()
         };
-        for action in said {
-            drop(self.window.update(action));
-        }
+        self.follow(said);
         // What the window hears of a button wherever it is let go of.
         self.tell(Message::Released);
         if let Some(&(x, y)) = along.last() {
             self.point_at(x, y);
+        }
+    }
+
+    /// Does what widgets said. What that asks of servers is answered as
+    /// a server would, where the window by itself would send it to links
+    /// that a scene does not have.
+    fn follow(&mut self, said: Vec<Action<Message>>) {
+        for action in said {
+            match action {
+                Action::App(message) => {
+                    self.window.app.handle(message, &mut Vec::new());
+                    self.change(|_| ());
+                }
+                other => drop(self.window.update(other)),
+            }
         }
     }
 
@@ -544,6 +555,57 @@ fn the_menu_of_a_pane_is_opened_and_used_with_the_pointer() {
     scene.click(x + 40.0, y + fourth, mouse::Button::Left);
     assert_eq!(scene.workspace().menu, None);
     assert!(scene.workspace().search.is_some(), "Find… was chosen");
+}
+
+#[test]
+fn the_buttons_of_a_header_act_on_their_own_pane() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let panes = |scene: &mut Scene| scene.workspace().session.active().unwrap().layout.panes();
+    let before = panes(&mut scene);
+    let (left, below) = (before[0].clone(), before[2].clone());
+    assert_eq!(scene.focused(), below, "the keyboard is elsewhere");
+
+    // "Split right" in the header of the pane at the left.
+    scene.click(467.0, 65.0, mouse::Button::Left);
+    let after = panes(&mut scene);
+    assert_eq!(after.len(), 4);
+    assert_eq!(after[0], left);
+    assert_eq!(after[1], scene.focused(), "the new pane is next to it");
+    assert_eq!(after[1].host, left.host, "and on its host");
+    assert_eq!(after[2..], before[1..]);
+}
+
+#[test]
+fn the_menu_of_a_pane_low_in_the_window_opens_upwards() {
+    let mut scene = Scene::busy(1100.0, 640.0);
+    let panes = scene.workspace().session.active().unwrap().layout.panes();
+    let (left, low) = (panes[0].clone(), panes[2].clone());
+    scene.change(|workspace| workspace.focus(&left));
+
+    // The button for the menu in the header of the pane at the bottom
+    // right, which does not have the keyboard.
+    let (x, y) = (1033.0, 361.0);
+    scene.click(x, y, mouse::Button::Left);
+    assert!(
+        matches!(&scene.workspace().menu, Some(Menu::Pane { pane, at: None, .. }) if *pane == low),
+        "{:?}",
+        scene.workspace().menu
+    );
+    assert_eq!(scene.focused(), left, "opening it moves nothing");
+    scene.picture(1.0).expect("menu-header-low");
+
+    // The button is not under the menu: pressed again, it closes it and
+    // chooses nothing.
+    scene.workspace().take_effects();
+    scene.click(x, y, mouse::Button::Left);
+    assert_eq!(scene.workspace().menu, None);
+    assert_eq!(scene.workspace().search, None);
+    assert_eq!(scene.workspace().dialog, None);
+    assert_eq!(scene.focused(), left);
+    assert_eq!(
+        scene.workspace().session.active().unwrap().layout.panes(),
+        panes
+    );
 }
 
 #[test]

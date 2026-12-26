@@ -7,7 +7,7 @@ use cosmic::{Apply, Element, theme};
 use rttx_client::State;
 use rttx_model::clipboard::PasteRisk;
 use rttx_model::keymap::Action;
-use rttx_model::layout::PaneRef;
+use rttx_model::layout::{PaneRef, Rect};
 use rttx_model::session::Visible;
 use rttx_proto::message::{PaneInfo, PaneStatus};
 use rttx_proto::screen::Rgb;
@@ -24,6 +24,12 @@ const PASTE_PREVIEW_LENGTH: usize = 400;
 /// How wide a pane is, in pixels, from where its header has room for the
 /// buttons that split and zoom.
 const ROOMY_HEADER: f32 = 380.0;
+/// How high the bar at the top of the window is.
+pub(crate) const TOP_BAR: f32 = 48.0;
+/// How high the header of a pane is.
+const PANE_HEADER: f32 = 34.0;
+/// What a menu keeps clear of the edge of the window.
+pub(crate) const MENU_MARGIN: f32 = 8.0;
 
 /// Identifier of the search bar's input.
 pub(crate) fn search_id() -> widget::Id {
@@ -196,12 +202,12 @@ impl App {
         match visible {
             Visible::Tiled(panes) => {
                 for (pane, place) in panes {
-                    tiles = tiles.push(place, self.pane(&pane, None, place.width));
+                    tiles = tiles.push(place, self.pane(&pane, None, place));
                 }
                 tiles = tiles.dividers(tab.layout.dividers(area));
             }
             Visible::Single { pane, index, total } => {
-                tiles = tiles.push(area, self.pane(&pane, Some((index, total)), area.width));
+                tiles = tiles.push(area, self.pane(&pane, Some((index, total)), area));
             }
         }
         tiles.into()
@@ -234,15 +240,15 @@ impl App {
         container(content).center(Length::Fill).into()
     }
 
-    /// One pane with its header.
+    /// One pane with its header, in its place among the panes.
     fn pane(
         &self,
         pane: &PaneRef,
         position: Option<(usize, usize)>,
-        width: f32,
+        place: Rect,
     ) -> Element<'_, Message> {
         let focused = self.workspace.focused() == Some(pane);
-        let header = self.pane_header(pane, focused, position, width);
+        let header = self.pane_header(pane, focused, position, place);
         let body: Element<'_, Message> = match self.workspace.pane(pane) {
             Some(shown) => self.pane_body(pane, shown, focused),
             None => widget::Space::new()
@@ -261,7 +267,7 @@ impl App {
         pane: &PaneRef,
         focused: bool,
         position: Option<(usize, usize)>,
-        width: f32,
+        place: Rect,
     ) -> Element<'_, Message> {
         let info = self.workspace.info(pane);
         let host = self
@@ -286,7 +292,7 @@ impl App {
                 .width(Length::Fill)
                 .wrapping(cosmic::iced::widget::text::Wrapping::None),
         );
-        for control in self.pane_controls(pane, position, width) {
+        for control in self.pane_controls(pane, position, place) {
             header = header.push(control);
         }
 
@@ -313,7 +319,7 @@ impl App {
         &self,
         pane: &PaneRef,
         position: Option<(usize, usize)>,
-        width: f32,
+        place: Rect,
     ) -> Vec<Element<'_, Message>> {
         let mut controls: Vec<Element<'_, Message>> = Vec::with_capacity(8);
         let small = |icon: Icon, message: Message| {
@@ -355,7 +361,7 @@ impl App {
         }
         // A narrow pane keeps its name readable: what the buttons do is
         // in the menu as well.
-        let roomy = width >= ROOMY_HEADER;
+        let roomy = place.width >= ROOMY_HEADER;
         if roomy {
             let split_right = small(Icon::SplitRight, act(Action::SplitRight));
             let split_down = small(Icon::SplitDown, act(Action::SplitDown));
@@ -377,9 +383,19 @@ impl App {
         let open = self.workspace.menu.as_ref() == Some(&menu);
         let more = small(Icon::More, Message::Menu(menu.clone()));
         let more: Element<'_, Message> = if open {
+            // Towards where the room is, and no higher than that room: the
+            // menu does not come to lie on its own button, where the
+            // pointer is.
+            let above = TOP_BAR + place.y;
+            let below = self.workspace.area().height - place.y - PANE_HEADER;
+            let (side, room) = if above > below {
+                (widget::popover::Position::Top, above)
+            } else {
+                (widget::popover::Position::Bottom, below)
+            };
             widget::popover(more)
-                .popup(self.menu_view(&menu))
-                .position(widget::popover::Position::Bottom)
+                .popup(self.menu_view(&menu, Some(room - MENU_MARGIN)))
+                .position(side)
                 .on_close(Message::CloseMenu)
                 .into()
         } else {
@@ -485,7 +501,7 @@ impl App {
                     ..
                 },
             ) if of == pane => widget::popover(terminal)
-                .popup(self.menu_view(menu))
+                .popup(self.menu_view(menu, None))
                 .position(widget::popover::Position::Point(Point::new(*x, *y)))
                 .on_close(Message::CloseMenu)
                 .into(),

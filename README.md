@@ -217,7 +217,9 @@ How that is done is in [docs/architecture.md](docs/architecture.md).
 
 `rttx-server list` shows the panes of the server on a host and
 `rttx-server stop` stops it; with `--close-panes` it ends the panes too.
-Set `RTTX_LOG=debug` for more on standard error.
+Set `RTTX_LOG=debug` for more on standard error, and
+`RTTX_LOG=rttx=trace` for a line on everything the window is told: each
+press of a button, with the pane or the tab it is about.
 
 ## Limits
 

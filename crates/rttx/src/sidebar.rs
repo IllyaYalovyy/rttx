@@ -9,7 +9,7 @@ use cosmic::{Element, Theme, theme};
 
 use crate::app::{App, Message};
 use crate::icons::Icon;
-use crate::view::hint;
+use crate::view::{MENU_MARGIN, TOP_BAR, hint};
 use crate::workspace::{Activity, Health, Menu, TabSummary};
 
 /// How wide the list is.
@@ -75,9 +75,21 @@ impl App {
                 let row = tab_row(index, tab, narrow, self.workspace.carried_tab == Some(id));
                 let menu = Menu::Tab(id);
                 if self.workspace.menu.as_ref() == Some(&menu) {
+                    // Towards where the room is, clear of its own row.
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "a count of tabs is far below what f32 holds exactly"
+                    )]
+                    let above = (index as f32).mul_add(ROW + 2.0, TOP_BAR + 4.0);
+                    let below = self.window.height - above - ROW;
+                    let (side, room) = if above > below {
+                        (widget::popover::Position::Top, above)
+                    } else {
+                        (widget::popover::Position::Bottom, below)
+                    };
                     widget::popover(row)
-                        .popup(self.menu_view(&menu))
-                        .position(widget::popover::Position::Bottom)
+                        .popup(self.menu_view(&menu, Some(room - MENU_MARGIN)))
+                        .position(side)
                         .on_close(Message::CloseMenu)
                         .into()
                 } else {

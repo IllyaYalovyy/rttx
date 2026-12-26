@@ -294,6 +294,23 @@ fn a_split_starts_where_the_focused_pane_is_and_takes_the_focus() {
 }
 
 #[test]
+fn a_split_goes_next_to_the_pane_it_was_asked_for_whichever_has_the_keyboard_then() {
+    let (mut workspace, first) = with_one_pane();
+    let second = split(&mut workspace);
+
+    // Asked for next to the first pane; the host is slow to answer, and
+    // the keyboard is in the second by the time it does.
+    workspace.focus(&first);
+    workspace.act(Action::SplitDown);
+    workspace.focus(&second);
+    let third = serve(&mut workspace).pop().unwrap();
+
+    let tab = workspace.session.active().unwrap();
+    assert_eq!(tab.layout.panes(), [first, third.clone(), second]);
+    assert_eq!(tab.focused, Some(third));
+}
+
+#[test]
 fn one_tab_shows_panes_of_several_hosts() {
     let (mut workspace, here) = with_one_pane();
     let kind = HostKind::ssh("me@server");

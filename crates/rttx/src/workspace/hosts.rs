@@ -341,12 +341,12 @@ impl Workspace {
                 tab
             }
         };
-        let axis = match placement {
-            Placement::Split { axis, .. } => *axis,
-            Placement::NewTab => rttx_model::layout::Axis::Horizontal,
+        let (axis, beside) = match placement {
+            Placement::Split { axis, beside, .. } => (*axis, beside.as_ref()),
+            Placement::NewTab => (rttx_model::layout::Axis::Horizontal, None),
         };
         if let Some(tab) = self.session.tab_mut(tab) {
-            tab.split_focused(axis, pane.clone());
+            tab.split_beside(beside, axis, pane.clone());
             tab.zoomed = false;
         }
         self.panes.insert(pane.clone(), Pane::new(size));

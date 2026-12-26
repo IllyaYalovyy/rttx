@@ -196,6 +196,7 @@ impl Workspace {
             .map_or(Placement::NewTab, |tab| Placement::Split {
                 tab: tab.id,
                 axis,
+                beside: tab.focused.clone(),
             })
     }
 

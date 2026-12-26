@@ -269,6 +269,7 @@ impl App {
                 let placement = Placement::Split {
                     tab,
                     axis: Axis::Horizontal,
+                    beside: self.workspace.focused().cloned(),
                 };
                 show.push(
                     button::standard("Split")

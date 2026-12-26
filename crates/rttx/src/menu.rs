@@ -76,15 +76,19 @@ impl App {
             .map(|(chord, _)| chord.to_string())
     }
 
-    /// What an open menu offers.
-    pub(crate) fn menu_view(&self, menu: &Menu) -> Element<'_, Message> {
+    /// What an open menu offers, in a box no higher than `room` where the
+    /// menu has to stay clear of something, and no higher than the window.
+    pub(crate) fn menu_view(&self, menu: &Menu, room: Option<f32>) -> Element<'_, Message> {
+        let room = room
+            .map_or_else(|| self.menu_room(), |room| room.min(self.menu_room()))
+            .max(4.0 * ENTRY);
         match menu {
-            Menu::Pane { pane, link, .. } => self.pane_menu(pane, link.as_deref()),
-            Menu::Tab(tab) => self.tab_menu(*tab),
+            Menu::Pane { pane, link, .. } => self.pane_menu(pane, link.as_deref(), room),
+            Menu::Tab(tab) => self.tab_menu(*tab, room),
         }
     }
 
-    fn pane_menu(&self, pane: &PaneRef, link: Option<&str>) -> Element<'_, Message> {
+    fn pane_menu(&self, pane: &PaneRef, link: Option<&str>, room: f32) -> Element<'_, Message> {
         let act = |action: Action| Some(Message::PaneAct(pane.clone(), action));
         let on = |label, action: Action| entry(label, self.keys(action), act(action));
         let tab = self.workspace.session.tab_of(pane);
@@ -152,10 +156,10 @@ impl App {
             self.keys(Action::ClosePane),
             Some(Message::Close(vec![pane.clone()])),
         ));
-        boxed(entries, self.menu_room())
+        boxed(entries, room)
     }
 
-    fn tab_menu(&self, tab: TabId) -> Element<'_, Message> {
+    fn tab_menu(&self, tab: TabId, room: f32) -> Element<'_, Message> {
         let tabs = &self.workspace.session.tabs;
         let index = tabs.iter().position(|other| other.id == tab);
         let first = index == Some(0);
@@ -194,7 +198,7 @@ impl App {
                 (tabs.len() > 1).then_some(Message::CloseOtherTabs(tab)),
             ),
         ];
-        boxed(entries, self.menu_room())
+        boxed(entries, room)
     }
 
     /// How high a menu may be: the window, less its header and a margin.
