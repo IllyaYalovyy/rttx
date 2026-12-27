@@ -206,14 +206,14 @@ impl App {
         let state = self.workspace.link(key).map(|link| &link.state);
         let status = state.map_or_else(
             || "Not connected.".to_owned(),
-            |state| state_text(state, &host.name),
+            |state| state_text(state, host.title()),
         );
         let mut about = widget::column::with_capacity(2);
         if let HostKind::Ssh { destination, .. } = &host.kind {
             about = about.push(text::body(format!("ssh {destination}")));
         }
         let mut section = settings::section()
-            .title(host.name.as_str())
+            .title(host.title())
             .add(about.push(text::caption(status)));
 
         let mut actions: Vec<Element<'_, Message>> = vec![

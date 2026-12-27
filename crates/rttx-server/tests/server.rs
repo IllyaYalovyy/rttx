@@ -823,3 +823,37 @@ fn the_server_can_be_inspected_and_stopped_from_a_shell() {
     let mut client = sandbox.connect("laptop");
     assert_eq!(client.panes(), vec![]);
 }
+
+#[test]
+fn a_line_that_is_erased_and_written_again_is_not_shown_erased() {
+    let sandbox = Sandbox::new();
+    let mut client = sandbox.connect("client");
+    // What a program does to show how far it is: back up a line, erase
+    // it, write it anew, with a moment between the steps. `read` waits
+    // here, for something to be typed, without starting a program.
+    let program = "printf 'step 0 of 200\\n'; i=0; \
+        while [ $i -lt 200 ]; do i=$((i+1)); \
+        printf '\\033[1A\\033[2K'; read -t 0.0005; \
+        printf 'step %s of 200 ====\\n' $i; read -t 0.005; \
+        done; echo do\"\"ne; exec sleep 60";
+    let pane = client.create(spec(Some(&["/bin/bash", "-c", program])));
+    client.attach(pane.id, false).unwrap();
+    let seen = std::cell::Cell::new(0_u32);
+    let erased = std::cell::Cell::new(0_u32);
+    client.wait_screen(pane.id, "the end of the program", |text| {
+        if text.contains("step") || text.contains("done") {
+            seen.set(seen.get() + 1);
+        } else if seen.get() > 0 {
+            erased.set(erased.get() + 1);
+        }
+        text.contains("done")
+    });
+    let (seen, erased) = (seen.get(), erased.get());
+    assert!(seen > 20, "only {seen} frames");
+    // A computer with much else to do may keep the program waiting
+    // between two steps for longer than any terminal waits.
+    assert!(
+        erased <= 2,
+        "{erased} frames with the line erased, {seen} with it"
+    );
+}

@@ -29,6 +29,14 @@ use crate::wire::{Exit, ToKeeper};
 
 /// Least time between two frames sent to a client.
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
+/// How long a program must have written nothing before what it wrote is
+/// shown. A program that changes the screen does so in steps, a line
+/// erased and then written anew, with a moment between them; a frame from
+/// between two steps shows what was never meant to be seen, and a row of
+/// such frames flickers. Too short to be felt when typing.
+const SETTLED_AFTER: Duration = Duration::from_millis(3);
+/// The longest that a program which keeps writing holds a frame back.
+const SETTLED_AT_LATEST: Duration = Duration::from_millis(16);
 /// How often a pane looks whether it has something to save.
 const HOUSEKEEPING: Duration = Duration::from_secs(5);
 /// Longest time the terminal's state goes without a checkpoint.
@@ -149,6 +157,9 @@ struct Pane {
     /// The screen may differ from what the holder has.
     dirty: bool,
     next_frame: Instant,
+    /// When the program began to write what no frame has shown yet,
+    /// without a pause since, and when it last wrote.
+    written: Option<(Instant, Instant)>,
     /// The terminal changed since the last checkpoint.
     unsaved: bool,
     meta_unsaved: bool,
@@ -430,6 +441,7 @@ impl Pane {
             echo_until: now,
             dirty: false,
             next_frame: now,
+            written: None,
             unsaved: false,
             meta_unsaved: false,
             last_checkpoint: now,
@@ -450,6 +462,11 @@ impl Pane {
             let deadline = self.deadline();
             let (reader, writer) = Pty::halves(self.pty.as_mut());
             let flow = tokio::select! {
+                // In this order. A pane that was kept waiting may find
+                // both more output and the time for a frame: the output
+                // is taken in first, so that the frame is not one from
+                // the middle of what the program wrote.
+                biased;
                 command = self.commands.recv() => match command {
                     Some(command) => self.handle(command),
                     None => Flow::Stop,
@@ -475,6 +492,11 @@ impl Pane {
             if matches!(flow, Flow::Stop) {
                 break;
             }
+            // A program that never stops writing must not keep what is
+            // due from being done.
+            if self.deadline() <= Instant::now() && matches!(self.on_time(), Flow::Stop) {
+                break;
+            }
         }
         self.shared.retire(self.id);
         if let Err(error) = self.store.remove() {
@@ -485,8 +507,7 @@ impl Pane {
 
     /// The next moment something is due.
     fn deadline(&self) -> Instant {
-        let frame = (self.dirty && self.holder.as_ref().is_some_and(|h| h.awaiting.is_none()))
-            .then_some(self.next_frame);
+        let frame = self.frame_due();
         let sync = self
             .emulator
             .synchronized_update_deadline()
@@ -539,10 +560,27 @@ impl Pane {
                 || self.store.log_len() >= CHECKPOINT_AFTER;
             self.save(checkpoint_due);
         }
-        if self.next_frame <= now {
+        if self.frame_due().is_some_and(|at| at <= now) {
             self.send_frame();
         }
         Flow::Continue
+    }
+
+    /// When the next frame is to be sent, if there is one to send and the
+    /// client is ready for it: not sooner than a frame after the last one,
+    /// and not while the program is in the middle of writing.
+    fn frame_due(&self) -> Option<Instant> {
+        let ready = self
+            .holder
+            .as_ref()
+            .is_some_and(|holder| holder.awaiting.is_none());
+        if !self.dirty || !ready {
+            return None;
+        }
+        let settled = self
+            .written
+            .map(|(first, last)| (last + SETTLED_AFTER).min(first + SETTLED_AT_LATEST));
+        Some(settled.map_or(self.next_frame, |settled| settled.max(self.next_frame)))
     }
 
     fn handle(&mut self, command: Command) -> Flow {
@@ -690,6 +728,14 @@ impl Pane {
         }
         let output = self.emulator.advance(bytes);
         self.absorb(output);
+        let now = Instant::now();
+        // After a pause the program starts on something new, however
+        // long ago it wrote what the client has yet to be shown.
+        let first = self
+            .written
+            .filter(|(_, last)| now < *last + SETTLED_AFTER)
+            .map_or(now, |(first, _)| first);
+        self.written = Some((first, now));
         self.note_writing();
     }
 
@@ -963,6 +1009,7 @@ impl Pane {
             return;
         }
         self.dirty = false;
+        self.written = None;
         let frame = self.emulator.frame();
         if holder.shown.as_ref() == Some(&frame) {
             return;

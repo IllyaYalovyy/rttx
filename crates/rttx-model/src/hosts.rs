@@ -173,15 +173,33 @@ pub struct Host {
     pub unknown: Unknown,
 }
 
+/// What the computer the client runs on is called until the user says
+/// otherwise.
+const LOCAL_NAME: &str = "local";
+/// What the first builds called it, and wrote into their files.
+const FORMER_LOCAL_NAME: &str = "This computer";
+
 impl Host {
     /// The entry for the computer the client runs on.
     pub fn local() -> Self {
         Self {
             key: HostKey::local(),
-            name: "This computer".to_owned(),
+            name: LOCAL_NAME.to_owned(),
             kind: HostKind::Local,
             tags: Vec::new(),
             unknown: Unknown::default(),
+        }
+    }
+
+    /// The name to show for the host. A name that an earlier build gave
+    /// this computer, and wrote into its file, is shown as this build
+    /// gives it; the file keeps what it says.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        if self.key.is_local() && self.name == FORMER_LOCAL_NAME {
+            LOCAL_NAME
+        } else {
+            &self.name
         }
     }
 }
@@ -458,7 +476,7 @@ mod tests {
     fn the_default_list_holds_only_this_computer() {
         let hosts = Hosts::default();
         assert_eq!(hosts.hosts, vec![Host::local()]);
-        assert_eq!(hosts.hosts[0].name, "This computer");
+        assert_eq!(hosts.hosts[0].name, "local");
     }
 
     #[test]
@@ -575,6 +593,8 @@ jump = "bastion"
 
     fn kept() -> Hosts {
         let mut hosts = Hosts::default();
+        // The name this computer had when the file was written.
+        hosts.hosts[0].name = "This computer".to_owned();
         let added = hosts.add(
             "Build box",
             HostKind::Ssh {
@@ -587,6 +607,21 @@ jump = "bastion"
         );
         hosts.get_mut(&added).unwrap().tags = vec!["ci".to_owned(), "linux".to_owned()];
         hosts
+    }
+
+    #[test]
+    fn a_name_that_a_build_gave_this_computer_is_shown_as_this_build_gives_it() {
+        let mut hosts: Hosts = toml::from_str(KEPT).unwrap();
+        assert_eq!(
+            hosts.hosts[0].name, "This computer",
+            "the file is as it was"
+        );
+        assert_eq!(hosts.hosts[0].title(), "local");
+        assert_eq!(hosts.hosts[1].title(), "Build box");
+
+        // One that the user chose is shown.
+        hosts.hosts[0].name = "Laptop".to_owned();
+        assert_eq!(hosts.hosts[0].title(), "Laptop");
     }
 
     #[test]

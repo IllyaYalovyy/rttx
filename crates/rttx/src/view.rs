@@ -41,6 +41,9 @@ pub(crate) fn dialog_id() -> widget::Id {
     widget::Id::new("dialog")
 }
 
+/// How much of the accent colour is in the header of the focused pane.
+const FOCUS_TINT: f32 = 0.3;
+
 const fn color(rgb: Rgb) -> Color {
     Color::from_rgb8(rgb.r, rgb.g, rgb.b)
 }
@@ -222,7 +225,7 @@ impl App {
             .workspace
             .hosts
             .get(host)
-            .map_or("this computer", |host| host.name.as_str());
+            .map_or("this computer", rttx_model::hosts::Host::title);
         let state = self
             .workspace
             .link(host)
@@ -276,7 +279,7 @@ impl App {
             .workspace
             .hosts
             .get(&pane.host)
-            .map_or("?", |host| host.name.as_str());
+            .map_or("?", rttx_model::hosts::Host::title);
         let title = info.map_or_else(String::new, pane_title);
         let accent = if focused {
             theme::Text::Accent
@@ -300,15 +303,31 @@ impl App {
 
         let background = self.workspace.scheme().palette.background;
         let foreground = self.workspace.scheme().palette.foreground;
+        let plain = color(crate::paint::mix(background, foreground, 0.9));
         let header =
             container(header)
                 .padding([1, 6])
                 .width(Length::Fill)
-                .class(theme::Container::custom(move |_| container::Style {
-                    background: Some(Background::Color(color(crate::paint::mix(
-                        background, foreground, 0.9,
-                    )))),
-                    ..container::Style::default()
+                .class(theme::Container::custom(move |theme| {
+                    // The header of the pane that has the keyboard is tinted
+                    // with the colour the desktop marks things with.
+                    let shade = if focused {
+                        let accent = Color::from(theme.cosmic().accent_color());
+                        let blend = |plain: f32, accent: f32| {
+                            plain.mul_add(1.0 - FOCUS_TINT, accent * FOCUS_TINT)
+                        };
+                        Color::from_rgb(
+                            blend(plain.r, accent.r),
+                            blend(plain.g, accent.g),
+                            blend(plain.b, accent.b),
+                        )
+                    } else {
+                        plain
+                    };
+                    container::Style {
+                        background: Some(Background::Color(shade)),
+                        ..container::Style::default()
+                    }
                 }));
         widget::mouse_area(header)
             .on_press(Message::Focus(pane.clone()))
@@ -419,7 +438,7 @@ impl App {
             .workspace
             .hosts
             .get(&pane.host)
-            .map_or("?", |host| host.name.as_str());
+            .map_or("?", rttx_model::hosts::Host::title);
         let message: Element<'a, Message> = match &shown.attachment {
             Attachment::Attached | Attachment::Attaching => {
                 return self.terminal(pane, shown, focused);

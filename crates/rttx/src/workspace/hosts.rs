@@ -290,7 +290,7 @@ impl Workspace {
             let name = self
                 .hosts
                 .get(host)
-                .map_or_else(|| host.to_string(), |host| host.name.clone());
+                .map_or_else(|| host.to_string(), |host| host.title().to_owned());
             if placement == Placement::NewTab && to_type.is_none() {
                 self.fail(format!(
                     "{name} is not connected yet. The tab opens as soon as it is."

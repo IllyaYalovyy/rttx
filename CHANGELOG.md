@@ -72,6 +72,11 @@ stands on each. Among what is there again:
   focused pane.
 - A pane whose directory is gone starts at home, not where the server
   was started.
+- Lines that a program erases and writes again, as for progress, no
+  longer flicker: a frame waits until the program has written nothing
+  for a moment.
+- The header of the pane that has the keyboard is tinted with the accent
+  colour. This computer is called "local".
 - A new tab's pane has the size of its place at once, not 80 by 24 until
   the tab was shown again.
 - Every pane has the command history of its shell to itself (bash, zsh,

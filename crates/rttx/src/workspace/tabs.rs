@@ -170,7 +170,7 @@ impl Workspace {
                 .filter(|title| !says_nothing(title))
         });
         let host = (!pane.host.is_local())
-            .then(|| host.map_or_else(|| pane.host.to_string(), |host| host.name.clone()));
+            .then(|| host.map_or_else(|| pane.host.to_string(), |host| host.title().to_owned()));
         match (host, what) {
             (Some(host), Some(what)) => format!("{host} · {what}"),
             (Some(only), None) | (None, Some(only)) => only,
