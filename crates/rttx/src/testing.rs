@@ -168,10 +168,17 @@ pub(crate) struct Stage<'a, Message> {
 impl<'a, Message> Stage<'a, Message> {
     /// Lays the widgets out in a window of the given size.
     pub(crate) fn new(size: Size, element: impl Into<Element<'a, Message>>) -> Self {
+        Self::after(size, element, Kept::default())
+    }
+
+    /// Lays the widgets out in a window that showed others before. As in
+    /// a real window, a widget finds what the one before it at its place
+    /// kept, if that was a widget of its kind.
+    pub(crate) fn after(size: Size, element: impl Into<Element<'a, Message>>, kept: Kept) -> Self {
         only_test_fonts();
         let renderer = <Renderer as Headless>::new(Font::DEFAULT, Pixels(14.0), Some("tiny-skia"));
         let mut renderer = block_on(renderer).expect("a renderer that needs no screen");
-        let interface = UserInterface::build(element, size, Cache::default(), &mut renderer);
+        let interface = UserInterface::build(element, size, kept.0, &mut renderer);
         let mut stage = Self {
             interface,
             renderer,
@@ -264,7 +271,16 @@ impl<'a, Message> Stage<'a, Message> {
     pub(crate) fn take(&mut self) -> Vec<Message> {
         std::mem::take(&mut self.messages)
     }
+
+    /// What the widgets keep for those shown next: see [`Stage::after`].
+    pub(crate) fn leave(self) -> Kept {
+        Kept(self.interface.into_cache())
+    }
 }
+
+/// What the widgets of a window keep from one view of it to the next.
+#[derive(Default)]
+pub(crate) struct Kept(Cache);
 
 /// A key going down, as the toolkit reports it.
 pub(crate) fn key_down(key: Key, code: Code, modifiers: Modifiers, text: Option<&str>) -> Event {

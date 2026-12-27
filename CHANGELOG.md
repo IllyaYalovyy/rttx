@@ -72,6 +72,8 @@ stands on each. Among what is there again:
   focused pane.
 - A pane whose directory is gone starts at home, not where the server
   was started.
+- A new tab's pane has the size of its place at once, not 80 by 24 until
+  the tab was shown again.
 - Every pane has the command history of its shell to itself (bash, zsh,
   fish). It stays with the pane through a restart of the shell, the
   server and the host; a pane made from another starts with a copy of

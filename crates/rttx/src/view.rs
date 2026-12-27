@@ -202,12 +202,14 @@ impl App {
         match visible {
             Visible::Tiled(panes) => {
                 for (pane, place) in panes {
-                    tiles = tiles.push(place, self.pane(&pane, None, place));
+                    let shown = self.pane(&pane, None, place);
+                    tiles = tiles.push(pane, place, shown);
                 }
                 tiles = tiles.dividers(tab.layout.dividers(area));
             }
             Visible::Single { pane, index, total } => {
-                tiles = tiles.push(area, self.pane(&pane, Some((index, total)), area));
+                let shown = self.pane(&pane, Some((index, total)), area);
+                tiles = tiles.push(pane, area, shown);
             }
         }
         tiles.into()

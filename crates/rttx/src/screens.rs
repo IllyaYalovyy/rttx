@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::app::{App, Flags, Message};
 use crate::menu::{EDGE, ENTRY, LINE};
 use crate::terminal::Happened;
-use crate::testing::{Picture, Stage, only_test_fonts};
+use crate::testing::{Kept, Picture, Stage, only_test_fonts};
 use crate::workspace::tests::{connect, info, serve};
 use crate::workspace::{Menu, Tools, Workspace};
 
@@ -33,6 +33,8 @@ struct Scene {
     id: window::Id,
     size: Size,
     pointer: mouse::Cursor,
+    /// What the widgets keep between the views of the window.
+    kept: Kept,
     /// Counts the frames sent to panes.
     frames: u64,
     /// The host the scenes have besides this computer.
@@ -93,6 +95,7 @@ impl Scene {
             id,
             size: Size::new(width, height),
             pointer: mouse::Cursor::Unavailable,
+            kept: Kept::default(),
             frames: 0,
             build,
             _runtime: runtime,
@@ -139,10 +142,12 @@ impl Scene {
     /// panes first, then the size of each.
     fn settle(&mut self) {
         for _ in 0..3 {
-            let said = {
-                let mut stage = Stage::new(self.size, self.window.view(self.id));
-                stage.take()
+            let kept = std::mem::take(&mut self.kept);
+            let (said, kept) = {
+                let mut stage = Stage::after(self.size, self.window.view(self.id), kept);
+                (stage.take(), stage.leave())
             };
+            self.kept = kept;
             for action in said {
                 drop(self.window.update(action));
             }
@@ -192,14 +197,16 @@ impl Scene {
         self.settle();
         // One stage for both: a button says that it was pressed when it
         // is let go of.
-        let said = {
-            let mut stage = Stage::new(self.size, self.window.view(self.id));
+        let kept = std::mem::take(&mut self.kept);
+        let (said, kept) = {
+            let mut stage = Stage::after(self.size, self.window.view(self.id), kept);
             stage.take();
             stage.point_at(x, y);
             stage.button(button, true);
             stage.button(button, false);
-            stage.take()
+            (stage.take(), stage.leave())
         };
+        self.kept = kept;
         self.follow(said);
         self.point_at(x, y);
     }
@@ -208,8 +215,9 @@ impl Scene {
     /// pointer along the others with the button held, and lets go.
     fn drag(&mut self, from: (f32, f32), along: &[(f32, f32)]) {
         self.settle();
-        let said = {
-            let mut stage = Stage::new(self.size, self.window.view(self.id));
+        let kept = std::mem::take(&mut self.kept);
+        let (said, kept) = {
+            let mut stage = Stage::after(self.size, self.window.view(self.id), kept);
             stage.take();
             stage.point_at(from.0, from.1);
             stage.button(mouse::Button::Left, true);
@@ -217,8 +225,9 @@ impl Scene {
                 stage.point_at(x, y);
             }
             stage.button(mouse::Button::Left, false);
-            stage.take()
+            (stage.take(), stage.leave())
         };
+        self.kept = kept;
         self.follow(said);
         // What the window hears of a button wherever it is let go of.
         self.tell(Message::Released);
@@ -703,4 +712,18 @@ fn a_menu_too_high_for_a_small_window_scrolls() {
     };
     scene.tell(Message::Pane(pane, asked));
     scene.picture(1.0).expect("menu-small");
+}
+
+#[test]
+fn a_new_tab_has_the_size_of_its_place_at_once() {
+    let mut scene = Scene::new(900.0, 560.0);
+    let first = scene.focused();
+    let room = scene.workspace().wanted(&first).expect("a size");
+
+    // The pane of the new tab is where the pane of the first one was, and
+    // as large: nothing about the place changed, only the pane in it.
+    scene.act(Shortcut::NewTab);
+    let second = scene.focused();
+    assert_ne!(second, first);
+    assert_eq!(scene.workspace().wanted(&second), Some(room));
 }

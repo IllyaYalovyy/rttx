@@ -1,4 +1,9 @@
 //! Lays out the panes of a tab where the layout puts them.
+//!
+//! What the widgets of a pane keep between two views of the window, such
+//! as the size a terminal last reported, is the pane's: it goes with the
+//! pane to another place, and the next pane at a place starts with nothing.
+//! The toolkit by itself hands such things on by place.
 
 use cosmic::iced::advanced::layout::{self, Layout};
 use cosmic::iced::advanced::renderer::{self, Quad, Renderer as _};
@@ -6,7 +11,7 @@ use cosmic::iced::advanced::widget::{Operation, Tree, Widget};
 use cosmic::iced::advanced::{Clipboard, Shell, overlay};
 use cosmic::iced::{Color, Element, Event, Length, Point, Rectangle, Size, Vector, mouse};
 use cosmic::{Renderer, Theme};
-use rttx_model::layout::{Axis, Divider, Rect};
+use rttx_model::layout::{Axis, Divider, PaneRef, Rect};
 
 /// Width of the line between two panes.
 const LINE: f32 = 2.0;
@@ -17,6 +22,8 @@ const GRIP: f32 = 4.0;
 /// them that can be dragged.
 pub(crate) struct Tiles<'a, Message> {
     children: Vec<Element<'a, Message, Theme, Renderer>>,
+    /// The pane each child shows.
+    panes: Vec<PaneRef>,
     /// The place of each child, in the coordinates of `area`.
     places: Vec<Rect>,
     /// What the places and dividers were worked out for. The container may
@@ -39,6 +46,7 @@ impl<'a, Message> Tiles<'a, Message> {
     ) -> Self {
         Self {
             children: Vec::new(),
+            panes: Vec::new(),
             places: Vec::new(),
             area,
             dividers: Vec::new(),
@@ -48,13 +56,15 @@ impl<'a, Message> Tiles<'a, Message> {
         }
     }
 
-    /// Adds a child that fills `place`.
+    /// Adds a child that shows `pane` and fills `place`.
     #[must_use]
     pub(crate) fn push(
         mut self,
+        pane: PaneRef,
         place: Rect,
         child: impl Into<Element<'a, Message, Theme, Renderer>>,
     ) -> Self {
+        self.panes.push(pane);
         self.places.push(place);
         self.children.push(child.into());
         self
@@ -110,6 +120,8 @@ impl<'a, Message> Tiles<'a, Message> {
 struct State {
     told: Option<Size>,
     dragging: Option<usize>,
+    /// The pane each child showed, in the order of what is kept for them.
+    panes: Vec<PaneRef>,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Tiles<'_, Message> {
@@ -118,7 +130,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Tiles<'_, Message> {
     }
 
     fn state(&self) -> cosmic::iced::advanced::widget::tree::State {
-        cosmic::iced::advanced::widget::tree::State::new(State::default())
+        cosmic::iced::advanced::widget::tree::State::new(State {
+            panes: self.panes.clone(),
+            ..State::default()
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -126,6 +141,24 @@ impl<Message> Widget<Message, Theme, Renderer> for Tiles<'_, Message> {
     }
 
     fn diff(&mut self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        if state.panes != self.panes {
+            let mut kept: Vec<(PaneRef, Tree)> = std::mem::take(&mut state.panes)
+                .into_iter()
+                .zip(tree.children.drain(..))
+                .collect();
+            tree.children = self
+                .panes
+                .iter()
+                .zip(&self.children)
+                .map(|(pane, child)| {
+                    kept.iter()
+                        .position(|(of, _)| of == pane)
+                        .map_or_else(|| Tree::new(child), |found| kept.swap_remove(found).1)
+                })
+                .collect();
+            state.panes.clone_from(&self.panes);
+        }
         tree.diff_children(&mut self.children);
     }
 
