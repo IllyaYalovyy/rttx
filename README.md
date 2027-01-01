@@ -150,6 +150,13 @@ rm ~/.local/bin/rttx ~/.local/bin/rttx-server \
 
 Download the `rttx-iced` x86-64 DEB or the matching Fedora 44/45 RPM from [GitHub Releases](https://github.com/IllyaYalovyy/rttx/releases). Install with `sudo apt install ./rttx-iced_*.deb` or `sudo dnf install ./rttx-iced-*.fc44.x86_64.rpm` (use `fc45` on Fedora 45). Remove the installed GTK4 `rttx` package first because the applications share executable and desktop entry paths.
 
+On Fedora 44 or 45 (x86-64), the existing [RTTX COPR project](https://copr.fedorainfracloud.org/coprs/etf2026/rttx/) also distributes the Iced package. After removing the old GTK4 package, enable the repository and install:
+
+```sh
+sudo dnf copr enable etf2026/rttx
+sudo dnf install rttx-iced
+```
+
 Or build a package and install that:
 
 ```sh
