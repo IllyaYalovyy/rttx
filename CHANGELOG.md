@@ -1,6 +1,8 @@
 # Changelog
 
-## 2.0.0-alpha.1 (unreleased)
+## 2.0.0-alpha.2 (2026-12-31)
+
+First Iced/libcosmic release, packaged as `rttx-iced`. Updated zbus dependencies to address D-Bus availability vulnerabilities.
 
 rttx was written anew. Nothing of the 1.x series is read or migrated:
 settings, sessions and servers start fresh.

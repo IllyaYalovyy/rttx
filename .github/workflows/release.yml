@@ -13,6 +13,8 @@ permissions:
   contents: write
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
   deb:
     runs-on: ubuntu-24.04
     steps:
@@ -46,10 +48,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: fedora-${{ matrix.fedora }}
-          path: dist/x86_64/*.rpm
+          path: |
+            dist/x86_64/*.rpm
+            dist/*.src.rpm
           if-no-files-found: error
   publish:
-    needs: [deb, rpm]
+    needs: [checks, deb, rpm]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
