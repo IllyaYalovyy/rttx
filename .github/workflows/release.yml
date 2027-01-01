@@ -15,6 +15,8 @@ permissions:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
   deb:
     runs-on: ubuntu-24.04
     steps:
@@ -63,10 +65,13 @@ jobs:
       - run: |
           find . -mindepth 2 -type f -exec mv -t . {} +
           find . -mindepth 1 -type d -empty -delete
+          for file in *~*; do
+            if [[ -f "$file" ]]; then mv -- "$file" "${file//\~/.}"; fi
+          done
           sha256sum *.deb *.rpm > SHA256SUMS
         working-directory: packages
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "rttx-iced $TAG" --notes "First alpha of the Iced/libcosmic rewrite. GTK4 version 1 remains available in the gtk4 branch and previous releases. Install the rttx-iced package for your distribution; remove the GTK4 rttx package first."
+          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "rttx-iced $TAG" --notes "First alpha of the Iced/libcosmic rewrite. GTK4 version 1 remains available in the gtk4 branch and previous releases. Install the rttx-iced package for your distribution; remove the GTK4 rttx package first."
