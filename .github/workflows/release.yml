@@ -60,7 +60,10 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      - run: sha256sum *.deb *.rpm > SHA256SUMS
+      - run: |
+          find . -mindepth 2 -type f -exec mv -t . {} +
+          find . -mindepth 1 -type d -empty -delete
+          sha256sum *.deb *.rpm > SHA256SUMS
         working-directory: packages
       - env:
           GH_TOKEN: ${{ github.token }}
