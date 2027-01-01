@@ -50,12 +50,12 @@ install:
 # Source RPM of the committed tree, as COPR builds it.
 srpm outdir="dist":
     mkdir -p "{{ outdir }}"
-    git archive --format=tar.gz --prefix="rttx-$(rpmspec -q --srpm --qf '%{version}' packaging/rttx.spec)/" --output="{{ outdir }}/rttx-$(rpmspec -q --srpm --qf '%{version}' packaging/rttx.spec).tar.gz" HEAD
+    git archive --format=tar.gz --prefix="rttx-iced-$(rpmspec -q --srpm --qf '%{version}' packaging/rttx.spec)/" --output="{{ outdir }}/rttx-iced-$(rpmspec -q --srpm --qf '%{version}' packaging/rttx.spec).tar.gz" HEAD
     rpmbuild -bs packaging/rttx.spec --define "_sourcedir $(realpath "{{ outdir }}")" --define "_srcrpmdir $(realpath "{{ outdir }}")"
 
 # RPM, in dist/. Needs the spec's build requirements: `sudo dnf builddep packaging/rttx.spec`.
 rpm: srpm
-    rpmbuild --rebuild dist/rttx-*.src.rpm --define "_topdir $(realpath dist)/rpmbuild" --define "_rpmdir $(realpath dist)"
+    rpmbuild --rebuild dist/rttx-iced-*.src.rpm --define "_topdir $(realpath dist)/rpmbuild" --define "_rpmdir $(realpath dist)"
 
 # DEB, in dist/.
 deb: dist

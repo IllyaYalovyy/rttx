@@ -33,7 +33,8 @@ default-features = false
 features = ["dbus-config", "multi-window", "tokio", "wayland", "wgpu", "winit", "x11"]
 
 [package.metadata.deb]
-name = "rttx"
+name = "rttx-iced"
+conflicts = "rttx"
 maintainer = "Illya Yalovyy"
 section = "utils"
 priority = "optional"
@@ -53,8 +54,8 @@ assets = [
   ["../../resources/io.github.IllyaYalovyy.rttx.desktop", "usr/share/applications/", "644"],
   ["../../resources/io.github.IllyaYalovyy.rttx.metainfo.xml", "usr/share/metainfo/", "644"],
   ["../../resources/io.github.IllyaYalovyy.rttx.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-  ["../../README.md", "usr/share/doc/rttx/", "644"],
-  ["../../CHANGELOG.md", "usr/share/doc/rttx/", "644"],
+  ["../../README.md", "usr/share/doc/rttx-iced/", "644"],
+  ["../../CHANGELOG.md", "usr/share/doc/rttx-iced/", "644"],
 ]
 
 # The library of the `libcosmic` package is called `cosmic`, which the check

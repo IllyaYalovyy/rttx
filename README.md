@@ -9,7 +9,7 @@ shows what the servers send and decides how panes are arranged. Close the
 window, lose the connection, update the server or crash either part: the
 programs keep running and the panes are back as they were.
 
-This is version 2, written anew on [libcosmic] and [alacritty_terminal]. It
+Version 2 is the active Iced/libcosmic development line. GTK4 version 1 is on hold and preserved in the [gtk4 branch](https://github.com/IllyaYalovyy/rttx/tree/gtk4). Version 2 is an alpha release and is distributed as `rttx-iced`. It is written anew on [libcosmic] and [alacritty_terminal]. It
 shares no code, files or protocol with rttx 1.x and reads none of its
 settings.
 
@@ -103,7 +103,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ## Build and run
 
 ```sh
-git clone --branch iced https://github.com/IllyaYalovyy/rttx.git
+git clone https://github.com/IllyaYalovyy/rttx.git
 cd rttx
 rustup toolchain install    # the version, components and musl target pinned in rust-toolchain.toml
 just run                    # builds the application and the server, then starts it
@@ -148,12 +148,14 @@ rm ~/.local/bin/rttx ~/.local/bin/rttx-server \
     ~/.local/share/icons/hicolor/scalable/apps/io.github.IllyaYalovyy.rttx.svg
 ```
 
+Download the `rttx-iced` x86-64 DEB or the matching Fedora 44/45 RPM from [GitHub Releases](https://github.com/IllyaYalovyy/rttx/releases). Install with `sudo apt install ./rttx-iced_*.deb` or `sudo dnf install ./rttx-iced-*.fc44.x86_64.rpm` (use `fc45` on Fedora 45). Remove the installed GTK4 `rttx` package first because the applications share executable and desktop entry paths.
+
 Or build a package and install that:
 
 ```sh
 just tools     # once: cargo-deb, and the tools of the checks
-just deb       # dist/rttx_*.deb
-just rpm       # dist/x86_64/rttx-*.rpm; needs `sudo dnf builddep packaging/rttx.spec`
+just deb       # dist/rttx-iced_*.deb
+just rpm       # dist/x86_64/rttx-iced-*.rpm; needs `sudo dnf builddep packaging/rttx.spec`
 ```
 
 The RPM is built from `packaging/rttx.spec`, which COPR can build from this

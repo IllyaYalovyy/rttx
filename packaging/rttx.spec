@@ -10,7 +10,7 @@
 # The executables are stripped by their build profiles.
 %global debug_package %{nil}
 
-Name:           rttx
+Name:           rttx-iced
 # The version of the workspace's Cargo.toml, with `~` before a pre-release.
 Version:        2.0.0~alpha.1
 Release:        1%{?dist}
@@ -23,6 +23,7 @@ URL:            https://github.com/IllyaYalovyy/rttx
 Source0:        %{name}-%{version}.tar.gz
 
 ExclusiveArch:  x86_64
+Conflicts:      rttx
 
 BuildRequires:  gcc
 BuildRequires:  just
@@ -39,7 +40,7 @@ Recommends:     mesa-vulkan-drivers
 Recommends:     cosmic-icon-theme
 
 %description
-rttx is a tiling terminal for the COSMIC desktop. Every pane runs on a small
+rttx is an Iced/libcosmic tiling terminal for Linux. Every pane runs on a small
 server on its host, this computer or one reached with ssh, and the server
 keeps the pane's program, screen and scrollback when the window closes, the
 connection drops or the server itself is updated. One tab can hold panes of

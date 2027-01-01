@@ -1,0 +1,65 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v2.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev pkg-config musl-tools libwayland-dev
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-deb
+      - run: just deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error
+  rpm:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        fedora: [44, 45]
+    container: fedora:${{ matrix.fedora }}
+    steps:
+      - run: dnf -y install git just rpm-build gcc rustup pkgconf-pkg-config libxkbcommon-devel desktop-file-utils appstream
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: just rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora-${{ matrix.fedora }}
+          path: dist/x86_64/*.rpm
+          if-no-files-found: error
+  publish:
+    needs: [deb, rpm]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - run: sha256sum *.deb *.rpm > SHA256SUMS
+        working-directory: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "rttx-iced $TAG" --notes "First alpha of the Iced/libcosmic rewrite. GTK4 version 1 remains available in the gtk4 branch and previous releases. Install the rttx-iced package for your distribution; remove the GTK4 rttx package first."
