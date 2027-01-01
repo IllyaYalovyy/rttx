@@ -1,0 +1,40 @@
+name: Publish to Fedora COPR
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download verified release SRPM
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.fc45.src.rpm' --pattern SHA256SUMS --dir dist
+          cd dist
+          sha256sum --check --ignore-missing SHA256SUMS
+          test "$(find . -name '*.src.rpm' | wc -l)" -eq 1
+      - name: Install COPR client
+        run: pip install copr-cli
+      - name: Submit Fedora 44 and 45 builds
+        env:
+          COPR_LOGIN: ${{ secrets.COPR_LOGIN }}
+          COPR_USERNAME: ${{ secrets.COPR_USERNAME }}
+          COPR_TOKEN: ${{ secrets.COPR_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$COPR_LOGIN" && test -n "$COPR_USERNAME" && test -n "$COPR_TOKEN"
+          umask 077
+          config=$(mktemp)
+          trap 'rm -f "$config"' EXIT
+          printf '[copr-cli]\nlogin = %s\nusername = %s\ntoken = %s\ncopr_url = https://copr.fedorainfracloud.org\n' "$COPR_LOGIN" "$COPR_USERNAME" "$COPR_TOKEN" > "$config"
+          copr-cli --config "$config" build --nowait --enable-net on --chroot fedora-44-x86_64 --chroot fedora-45-x86_64 etf2026/rttx dist/*.src.rpm
