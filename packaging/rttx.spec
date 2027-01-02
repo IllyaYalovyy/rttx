@@ -12,7 +12,7 @@
 
 Name:           rttx-iced
 # The version of the workspace's Cargo.toml, with `~` before a pre-release.
-Version:        2.0.0~alpha.2
+Version:        2.0.0~alpha.3
 Release:        1%{?dist}
 Summary:        Tiling terminal whose panes keep running on their hosts
 
@@ -75,6 +75,9 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/%{app_id}.metain
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 
 %changelog
+* Sat Jan 02 2027 Illya Yalovyy - 2.0.0~alpha.3-1
+- Follow COSMIC desktop colours by default and add ten terminal schemes.
+
 * Thu Dec 31 2026 Illya Yalovyy - 2.0.0~alpha.2-1
 - Publish the first Iced packages with updated zbus dependencies.
 

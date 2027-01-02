@@ -4655,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "rttx"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 dependencies = [
  "libcosmic",
  "notify-rust",
@@ -4676,7 +4676,7 @@ dependencies = [
 
 [[package]]
 name = "rttx-client"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 dependencies = [
  "futures-util",
  "pretty_assertions",
@@ -4693,7 +4693,7 @@ dependencies = [
 
 [[package]]
 name = "rttx-model"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 dependencies = [
  "pretty_assertions",
  "proptest",
@@ -4708,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "rttx-proto"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "rttx-server"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 dependencies = [
  "clap",
  "futures-util",
@@ -4747,7 +4747,7 @@ dependencies = [
 
 [[package]]
 name = "rttx-term"
-version = "2.0.0-alpha.2"
+version = "2.0.0-alpha.3"
 dependencies = [
  "alacritty_terminal",
  "minicbor",

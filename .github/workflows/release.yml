@@ -58,6 +58,11 @@ jobs:
     needs: [checks, deb, rpm]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: packages
@@ -74,4 +79,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "rttx-iced $TAG" --notes "First alpha of the Iced/libcosmic rewrite. GTK4 version 1 remains available in the gtk4 branch and previous releases. Install the rttx-iced package for your distribution; remove the GTK4 rttx package first."
+          awk -v version="${TAG#v}" '
+            /^## / { if (found) exit; found = ($2 == version); next }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "rttx-iced $TAG" --notes-file notes.md

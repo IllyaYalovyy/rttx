@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.0-alpha.3 (2027-01-02)
+
+- **Follow COSMIC DE** is the default for new installations. Open panes
+  follow changes to desktop colours and light or dark mode. Saved choices
+  stay in effect. To switch, open Preferences → Appearance and select
+  Follow COSMIC DE for both dark and light colours.
+- Ten new terminal schemes include Retro Green, Amber Glass, Abyss, Orchid,
+  Ember, Graphite, Parchment, Glacier, Matcha and Rosewater.
+
+Install `rttx-iced` from [Fedora COPR](https://copr.fedorainfracloud.org/coprs/etf2026/rttx/)
+on Fedora 44 or 45, or download the matching RPM or DEB below. Remove the
+old GTK4 `rttx` package first.
+
 ## 2.0.0-alpha.2 (2026-12-31)
 
 First Iced/libcosmic release, packaged as `rttx-iced`. Updated zbus dependencies to address D-Bus availability vulnerabilities.
