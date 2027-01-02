@@ -62,10 +62,17 @@ settings.
   close. For a tab: rename, move, detach, close. `Shift` and the right
   button go to the program instead. The header of a pane has buttons to
   split right, split down and zoom, and one for the same menu.
+- **Terminal colours.** New profiles default to **Follow COSMIC DE**. The
+  background, text, cursor and ANSI colours follow desktop theme changes.
+  In **Preferences → Appearance**, choose a scheme separately for dark and
+  light modes. Saved choices stay in effect after an upgrade.
+  - Dark schemes include Rttx Nightfall, Retro Green, Amber Glass, Abyss,
+    Orchid, Ember and Graphite.
+  - Light schemes include Rttx Daybreak, Parchment, Glacier, Matcha and
+    Rosewater.
 - **The usual.** Search in the scrollback, selection by character, word and
   line, copy on select, links opened with Ctrl and a click, typing into
-  all panes of a tab, zoom, colour schemes for light and dark, and
-  shortcuts you can rebind.
+  all panes of a tab, zoom and shortcuts you can rebind.
 
 ## Requirements
 

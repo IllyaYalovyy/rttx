@@ -8,6 +8,7 @@ mod keys;
 mod links;
 mod menu;
 mod paint;
+mod scheme;
 #[cfg(test)]
 mod screens;
 mod sidebar;

@@ -10,7 +10,7 @@ use cosmic::iced::{self, Event, Size, Subscription, clipboard, event, keyboard, 
 use cosmic::widget;
 use cosmic::{Application, ApplicationExt, Element};
 use rttx_client::{Identity, Link, LinkError, LinkEvent, State, Target};
-use rttx_model::colors::{self, Scheme};
+use rttx_model::colors;
 use rttx_model::hosts::{HostKey, HostKind, ssh_args};
 use rttx_model::keymap::Action;
 use rttx_model::layout::{Axis, PaneRef, Rect};
@@ -224,8 +224,6 @@ pub(crate) enum Message {
     RemoveHost(HostKey),
     /// Stop showing the notice.
     DismissNotice,
-    /// The desktop changed between light and dark.
-    Appearance,
 }
 
 /// What is typed into the forms of the tools.
@@ -279,27 +277,6 @@ pub(crate) struct App {
     title: String,
 }
 
-/// The colours for the preferences and the desktop's appearance.
-fn scheme_for(settings: &Settings, system_is_dark: bool) -> Scheme {
-    let dark = match settings.theme {
-        ThemeChoice::System | ThemeChoice::Other(_) => system_is_dark,
-        ThemeChoice::Light => false,
-        ThemeChoice::Dark => true,
-    };
-    let (name, fallback) = if dark {
-        (
-            &settings.color_scheme_dark,
-            colors::nightfall as fn() -> Scheme,
-        )
-    } else {
-        (
-            &settings.color_scheme_light,
-            colors::daybreak as fn() -> Scheme,
-        )
-    };
-    colors::find(name).unwrap_or_else(fallback)
-}
-
 fn typeface_for(settings: &Settings) -> Typeface {
     // Points to pixels at the reference density; the toolkit scales from
     // there for the screen.
@@ -341,9 +318,8 @@ impl App {
                 scrollback,
                 ..Forms::default()
             },
-            schemes: colors::builtin()
-                .into_iter()
-                .map(|scheme| scheme.name)
+            schemes: std::iter::once(colors::FOLLOW_COSMIC.to_owned())
+                .chain(colors::builtin().into_iter().map(|scheme| scheme.name))
                 .collect(),
             window,
             fullscreen: false,
@@ -410,12 +386,20 @@ impl Application for App {
         self.update(Message::Dismiss)
     }
 
-    fn system_theme_mode_update(
+    fn system_theme_update(
         &mut self,
         _keys: &[&'static str],
-        _new_theme: &cosmic::cosmic_theme::ThemeMode,
+        theme: &cosmic::cosmic_theme::Theme,
     ) -> Task<Message> {
-        self.update(Message::Appearance)
+        // libcosmic calls this before storing the incoming theme in Core.
+        match self.workspace.settings.theme {
+            ThemeChoice::Light if theme.is_dark => return Task::none(),
+            ThemeChoice::Dark if !theme.is_dark => return Task::none(),
+            _ => {}
+        }
+        self.workspace
+            .set_scheme(crate::scheme::resolve(&self.workspace.settings, theme));
+        self.settle()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -622,7 +606,6 @@ impl App {
             Message::AddHost => self.add_host(),
             Message::RemoveHost(host) => self.workspace.remove_host(&host),
             Message::DismissNotice => self.workspace.notice = None,
-            Message::Appearance => tasks.push(self.restyle()),
         }
     }
 }
@@ -825,14 +808,23 @@ impl App {
         let area = self.workspace.area();
         self.workspace
             .set_geometry(area, (self.typeface.cell_width, self.typeface.cell_height));
-        let scheme = scheme_for(&self.workspace.settings, self.core.system_is_dark());
-        self.workspace.set_scheme(scheme);
         self.forms.scrollback = self.workspace.settings.scrollback_lines.to_string();
-        let theme = match self.workspace.settings.theme {
+        let mut theme = match self.workspace.settings.theme {
             ThemeChoice::System | ThemeChoice::Other(_) => cosmic::theme::system_preference(),
             ThemeChoice::Light => cosmic::theme::system_light(),
             ThemeChoice::Dark => cosmic::theme::system_dark(),
         };
+        theme
+            .theme_type
+            .prefer_dark(match self.workspace.settings.theme {
+                ThemeChoice::Light => Some(false),
+                ThemeChoice::Dark => Some(true),
+                _ => None,
+            });
+        self.workspace.set_scheme(crate::scheme::resolve(
+            &self.workspace.settings,
+            theme.cosmic(),
+        ));
         cosmic::command::set_theme(theme)
     }
 

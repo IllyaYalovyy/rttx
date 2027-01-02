@@ -371,6 +371,22 @@ impl Scene {
 }
 
 #[test]
+fn an_open_pane_follows_desktop_theme_changes() {
+    use cosmic::Application;
+
+    let mut scene = Scene::new(900.0, 560.0);
+    let pane = scene.focused();
+    scene.shell(&pane, SHELL, "/home/me");
+    for theme in [Theme::dark(), Theme::light()] {
+        drop(scene.window.app.system_theme_update(&[], theme.cosmic()));
+        assert_eq!(
+            scene.workspace().scheme(),
+            &crate::scheme::resolve(&Settings::default(), theme.cosmic())
+        );
+    }
+}
+
+#[test]
 fn a_first_window() {
     let mut scene = Scene::new(900.0, 560.0);
     let pane = scene.focused();

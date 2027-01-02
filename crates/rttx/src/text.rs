@@ -104,10 +104,9 @@ struct Piece<'a> {
 #[derive(Debug, PartialEq)]
 struct Look {
     typeface: Typeface,
-    foreground: Rgb,
-    background: Rgb,
     changed: Vec<(u16, Rgb)>,
-    scheme: String,
+    palette: rttx_proto::screen::Palette,
+    dim_factor: f32,
 }
 
 /// The shaped text of a pane, kept up with its frames.
@@ -147,14 +146,13 @@ impl Shaped {
     ) {
         let look = Look {
             typeface: typeface.clone(),
-            foreground: colors.foreground(),
-            background: colors.background(),
             changed: colors
                 .changed
                 .iter()
                 .map(|(index, color)| (*index, *color))
                 .collect(),
-            scheme: colors.scheme.name.clone(),
+            palette: colors.scheme.palette,
+            dim_factor: colors.scheme.dim_factor,
         };
         if self.look.as_ref() != Some(&look) {
             self.known.clear();
@@ -474,8 +472,19 @@ mod tests {
         shaped.update(&frame, 2, &colors, &typeface);
         assert!(Arc::ptr_eq(&before, &shaped.rows()[0]));
 
+        // The desktop can change ANSI colours without changing the scheme name.
+        let mut updated = scheme.clone();
+        updated.palette.ansi.swap(1, 2);
+        let recoloured = Colors {
+            scheme: &updated,
+            ..colors
+        };
+        shaped.update(&frame, 2, &recoloured, &typeface);
+        assert!(!Arc::ptr_eq(&before, &shaped.rows()[0]));
+        let before = Arc::clone(&shaped.rows()[0]);
+
         // Another font shapes everything anew.
-        shaped.update(&frame, 2, &colors, &Typeface::new("monospace", 20.0));
+        shaped.update(&frame, 2, &recoloured, &Typeface::new("monospace", 20.0));
         assert!(!Arc::ptr_eq(&before, &shaped.rows()[0]));
     }
 

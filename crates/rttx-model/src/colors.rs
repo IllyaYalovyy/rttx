@@ -1,7 +1,7 @@
 //! Colour schemes: the palette a pane is drawn with.
 //!
-//! Two schemes are built in, one dark and one light. Users can add their
-//! own as TOML files in the schemes directory.
+//! Fixed schemes live here. The GUI resolves the desktop option using
+//! the current COSMIC theme.
 
 use rttx_proto::screen::{Palette, Rgb};
 use serde::Deserialize;
@@ -200,9 +200,74 @@ pub fn daybreak() -> Scheme {
     }
 }
 
-/// The schemes that come with the program, dark first.
+/// The preference that takes its colours from the desktop.
+pub const FOLLOW_COSMIC: &str = "Follow COSMIC DE";
+
+fn fixed(name: &str, dark: bool, base: [u32; 5], ansi: [u32; 16]) -> Scheme {
+    let [background, foreground, cursor, selection, search_match] = base.map(rgb);
+    Scheme {
+        name: name.to_owned(),
+        dark,
+        palette: Palette {
+            background,
+            foreground,
+            cursor,
+            ansi: ansi.map(rgb),
+        },
+        selection,
+        search_match,
+        dim_factor: DEFAULT_DIM_FACTOR,
+    }
+}
+
+/// Fixed schemes, dark first. Each base row gives background, foreground,
+/// cursor, selection and search, followed by normal and bright ANSI colours.
+#[rustfmt::skip]
 pub fn builtin() -> Vec<Scheme> {
-    vec![nightfall(), daybreak()]
+    vec![
+        nightfall(),
+        fixed("Retro Green", true,
+            [0x04_1309, 0x8a_ff96, 0x45_ff65, 0x16_552d, 0x54_4c13],
+            [0x4b_895c, 0xfa_8969, 0x42_dd65, 0xd5_d560, 0x62_b5c7, 0xc9_96bb, 0x4b_dcab, 0xa4_e6a8,
+             0x6c_af79, 0xff_ac86, 0x78_ff82, 0xef_ff8c, 0x91_dae1, 0xef_b7db, 0x89_ffd6, 0xdd_ffdf]),
+        fixed("Amber Glass", true,
+            [0x1c_1005, 0xff_d186, 0xff_ad32, 0x61_3a13, 0x69_4912],
+            [0x9c_7752, 0xff_7952, 0xb9_c669, 0xff_af36, 0x91_accc, 0xde_89a1, 0x81_c6ac, 0xed_c695,
+             0xbc_9060, 0xff_9b72, 0xdc_e28c, 0xff_da63, 0xb9_ceef, 0xff_b1bc, 0xa7_e5ca, 0xff_f0ce]),
+        fixed("Abyss", true,
+            [0x02_192a, 0xc6_edff, 0x2d_e1e5, 0x07_4962, 0x58_451d],
+            [0x5d_879f, 0xff_727d, 0x57_d4a0, 0xf6_c867, 0x56_9fff, 0xb2_8df9, 0x27_d2dd, 0xab_d0e7,
+             0x75_9db8, 0xff_98a1, 0x88_f1bf, 0xff_e095, 0x8d_c1ff, 0xd1_acff, 0x74_f9ff, 0xec_fcff]),
+        fixed("Orchid", true,
+            [0x25_162f, 0xf2_defe, 0xef_8cff, 0x59_3368, 0x69_4028],
+            [0x97_7c9f, 0xff_7896, 0x95_d78a, 0xf8_c882, 0x91_a5ff, 0xe8_8bea, 0x6a_d4cc, 0xd8_bfde,
+             0xb0_99bb, 0xff_a2b5, 0xb6_f2b4, 0xff_e2a6, 0xbc_c8ff, 0xfd_b4ff, 0xa0_f7ec, 0xff_f4fd]),
+        fixed("Ember", true,
+            [0x28_1717, 0xf9_dfcc, 0xff_8660, 0x68_3628, 0x64_4e19],
+            [0xa8_7a6e, 0xf8_6b60, 0xaa_ca7a, 0xff_a654, 0x7e_afe3, 0xdf_8cb7, 0x67_c7bf, 0xe6_c0ab,
+             0xc0_9785, 0xff_9684, 0xcb_e99c, 0xff_cc79, 0xaa_cfff, 0xff_b4da, 0x93_e5db, 0xff_f4e4]),
+        fixed("Graphite", true,
+            [0x10_1112, 0xe1_e3e6, 0xff_ffff, 0x39_4350, 0x59_4c28],
+            [0x79_7d81, 0xe8_8482, 0x9b_c58c, 0xe0_bd79, 0x83_a9d7, 0xc8_99cd, 0x7f_c1c4, 0xc0_c4c6,
+             0x98_9da1, 0xff_a5a2, 0xb8_e4a8, 0xff_df99, 0xad_cfff, 0xea_b9ee, 0xa0_e5e7, 0xf5_f6f7]),
+        daybreak(),
+        fixed("Parchment", false,
+            [0xf7_ebcf, 0x43_331f, 0x95_4619, 0xe6_cea3, 0xf5_cd75],
+            [0x39_2918, 0x94_2b20, 0x40_6119, 0x80_5004, 0x25_4e84, 0x74_3565, 0x13_605c, 0x66_594b,
+             0x51_4334, 0xb3_3b24, 0x54_7429, 0x96_5f0a, 0x39_69a3, 0x93_467b, 0x18_7470, 0x78_6856]),
+        fixed("Glacier", false,
+            [0xe9_f5ff, 0x15_2d49, 0x00_5daa, 0xbc_dafa, 0xfb_dca3],
+            [0x14_263e, 0xac_2048, 0x00_6241, 0x80_4e00, 0x10_4ba6, 0x73_37a0, 0x00_5b76, 0x46_5d72,
+             0x2d_435d, 0xc3_395c, 0x00_7755, 0x94_6108, 0x13_66c8, 0x91_4abb, 0x00_718b, 0x5d_6f84]),
+        fixed("Matcha", false,
+            [0xec_f3df, 0x23_3c2b, 0x28_6834, 0xc6_dfb6, 0xeb_d486],
+            [0x20_3324, 0x9d_3434, 0x2b_6024, 0x76_5409, 0x31_538b, 0x76_3f73, 0x07_5c57, 0x4e_6049,
+             0x39_4933, 0xb7_4a40, 0x42_7635, 0x90_6318, 0x42_6ba5, 0x91_528f, 0x16_736c, 0x61_705b]),
+        fixed("Rosewater", false,
+            [0xff_f0f3, 0x45_2435, 0xb0_1d61, 0xf3_c6da, 0xff_db9c],
+            [0x35_1d2c, 0xa7_1939, 0x23_6343, 0x88_4608, 0x3a_4f99, 0x85_2979, 0x00_5c6a, 0x6c_4c60,
+             0x54_354a, 0xc5_3251, 0x36_7955, 0xa4_5b13, 0x57_67b6, 0xa1_3d94, 0x12_7284, 0x86_6477]),
+    ]
 }
 
 /// The built-in scheme with this name, ignoring letter case and
@@ -296,16 +361,16 @@ mod tests {
     "##;
 
     #[test]
-    fn the_built_in_schemes_are_one_dark_and_one_light() {
+    fn fixed_schemes_have_distinct_names_and_palettes() {
         let schemes = builtin();
-        let summary: Vec<(&str, bool)> = schemes
-            .iter()
-            .map(|scheme| (scheme.name.as_str(), scheme.dark))
-            .collect();
-        assert_eq!(
-            summary,
-            [("Rttx Nightfall", true), ("Rttx Daybreak", false)]
-        );
+        assert_eq!(schemes.len(), 12);
+        for (i, scheme) in schemes.iter().enumerate() {
+            assert_eq!(find(&scheme.name).as_ref(), Some(scheme));
+            for other in schemes.iter().skip(i + 1) {
+                assert_ne!(scheme.palette.background, other.palette.background);
+                assert_ne!(scheme.palette.ansi, other.palette.ansi);
+            }
+        }
     }
 
     #[test]
@@ -331,10 +396,15 @@ mod tests {
     #[test]
     fn every_built_in_ansi_colour_stands_out_from_the_background() {
         for scheme in builtin() {
+            // Keep the original two palettes unchanged for existing users.
+            let minimum = match scheme.name.as_str() {
+                "Rttx Nightfall" | "Rttx Daybreak" => 3.0,
+                _ => 4.5,
+            };
             for (index, color) in scheme.palette.ansi.iter().enumerate() {
                 let ratio = contrast(*color, scheme.palette.background);
                 assert!(
-                    ratio >= 3.0,
+                    ratio >= minimum,
                     "{} colour {index}: contrast {ratio}",
                     scheme.name
                 );

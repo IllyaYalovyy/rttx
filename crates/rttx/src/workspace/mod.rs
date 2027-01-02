@@ -427,7 +427,6 @@ impl Workspace {
             return;
         }
         self.scheme = scheme;
-        self.effects.push(Effect::Restyle);
         // The server answers programs that ask for colours, so it is told.
         let attached: Vec<PaneRef> = self
             .panes

@@ -170,8 +170,8 @@ impl Default for Settings {
             font_family: "monospace".to_owned(),
             font_size: DEFAULT_FONT_SIZE,
             theme: ThemeChoice::System,
-            color_scheme_dark: "Rttx Nightfall".to_owned(),
-            color_scheme_light: "Rttx Daybreak".to_owned(),
+            color_scheme_dark: crate::colors::FOLLOW_COSMIC.to_owned(),
+            color_scheme_light: crate::colors::FOLLOW_COSMIC.to_owned(),
             scrollback_lines: 20_000,
             scroll_on_keystroke: true,
             scroll_on_output: false,
@@ -257,8 +257,8 @@ mod tests {
         assert_eq!(settings.font_family, "monospace");
         assert_eq!(settings.font_size.to_bits(), 12.0_f32.to_bits());
         assert_eq!(settings.theme, ThemeChoice::System);
-        assert_eq!(settings.color_scheme_dark, "Rttx Nightfall");
-        assert_eq!(settings.color_scheme_light, "Rttx Daybreak");
+        assert_eq!(settings.color_scheme_dark, crate::colors::FOLLOW_COSMIC);
+        assert_eq!(settings.color_scheme_light, crate::colors::FOLLOW_COSMIC);
         assert_eq!(settings.scrollback_lines, 20_000);
         assert!(settings.scroll_on_keystroke);
         assert!(!settings.scroll_on_output);
@@ -291,15 +291,6 @@ mod tests {
         assert_eq!(
             settings.rerun_rules,
             vec![RerunRule::new(r"^claude(\s.*)?$", "claude --continue")]
-        );
-    }
-
-    #[test]
-    fn the_color_scheme_defaults_name_built_in_schemes() {
-        let settings = Settings::default();
-        assert!(crate::colors::find(&settings.color_scheme_dark).is_some_and(|scheme| scheme.dark));
-        assert!(
-            crate::colors::find(&settings.color_scheme_light).is_some_and(|scheme| !scheme.dark)
         );
     }
 
@@ -457,6 +448,8 @@ command = "claude --continue"
             font_family: "Fira Code".to_owned(),
             font_size: 14.5,
             theme: ThemeChoice::Dark,
+            color_scheme_dark: "Rttx Nightfall".to_owned(),
+            color_scheme_light: "Rttx Daybreak".to_owned(),
             scrollback_lines: 5000,
             copy_on_select: true,
             paste_guard: PasteGuard {
